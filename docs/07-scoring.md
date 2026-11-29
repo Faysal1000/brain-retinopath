@@ -90,7 +90,7 @@ least one streamline end). It also returns the binned AUC below.
 - **Binned AUC** (`binned_auc`). Eccentricity is cut into `prf.n_ecc_bins` (6) bins at quantiles of the valid V1
   eccentricities. For each pair of areas the streamline counts form a 6 × 6 matrix (bin of end `a` × bin of end
   `b`); the score is the Mann–Whitney AUC separating "expected" cells (bins at most one apart) from "unexpected"
-  ones (three or more apart). NaN with fewer than 20 streamlines.
+  ones (three or more apart). NaN with fewer than 20 streamlines, or for every pair when no V1 vertex is valid.
 - **Noise ceiling** (`noise_ceiling`). Median visual-field distance between the two split-half pRF estimates of
   the same vertex. Each half is noisier than the full fit, so it is an upper bound on what measurement noise adds
   to the endpoint error. HCP only.

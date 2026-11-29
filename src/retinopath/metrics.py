@@ -177,14 +177,12 @@ def noise_ceiling(anat, cfg):
 def binned_auc(anat, key, lower, higher, pair, cfg):
     """Binned score: eccentricity-by-eccentricity streamline counts between two areas; AUC separating
     'expected' entries (bins at most one apart) from 'unexpected' ones (three or more apart). Bin edges are
-    quantiles of valid V1 eccentricities (n_ecc_bins bins). NaN for pairs with fewer than 20 streamlines."""
+    quantiles of valid V1 eccentricities (n_ecc_bins bins). NaN for pairs with fewer than 20 streamlines, and for all
+    pairs when no V1 vertex is valid."""
     n_bins = cfg.prf.n_ecc_bins
     out = {}
-    edges = (
-        np.quantile(key["ecc"][key["valid"] & (anat["area"] == 1)], np.linspace(0, 1, n_bins + 1))
-        if key["valid"].any()
-        else None
-    )
+    v1_ecc = key["ecc"][key["valid"] & (anat["area"] == 1)]
+    edges = np.quantile(v1_ecc, np.linspace(0, 1, n_bins + 1)) if v1_ecc.size else None
     for code, name in PAIRS.items():
         selected = pair == code
         if edges is None or selected.sum() < 20:
