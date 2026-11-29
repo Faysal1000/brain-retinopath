@@ -135,7 +135,7 @@ Each protocol in `config.yaml` is simulated from the session's own full-quality 
    resampling, so it belongs to the coarse acquired voxels and is not averaged away. White matter here is the
    voxels with wm > 0.9, or the purest 5% when a coarse grid has none that pure. The generator is seeded with
    `seed` + (subject ID mod 100,000), so a subject always gets the same noise. Protocols without `snr` (P1, P2 and
-   the sweeps) keep only the noise of the HCP scan, reduced by the low-pass filter.
+   the D and V sweeps) keep only the noise of the HCP scan, reduced by the low-pass filter.
 
 `NATIVE` is the scan as acquired (7T, NSD), without simulation. Protocols are recomputed when needed and not
 cached; their fODFs and network inputs are.

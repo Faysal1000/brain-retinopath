@@ -4,17 +4,18 @@
 
 Each point of V1, V2 and V3 responds to one location of the visual field (retinotopy), and the short fibres that
 join these areas connect points that represent the same location. High-quality diffusion MRI shows this.
-Clinical-grade scans (fewer directions, larger voxels, one b-value) give less accurate fibre orientation
-distributions (fODFs) voxel by voxel, but classical CSD keeps most of its retinotopic specificity, so there is
-little room for any method to improve on it. Networks that enhance fODFs exist, but they are trained and judged
-voxel by voxel, which says little about where a streamline crossing twenty voxels ends.
+Clinical-grade scans (fewer directions, larger voxels, one b-value, more noise) give less accurate fibre
+orientation distributions (fODFs) voxel by voxel, and tractography with classical CSD loses part of its
+retinotopic specificity, more as the scan gets worse. Networks that enhance fODFs exist, but they are trained and
+judged voxel by voxel, which says little about where a streamline crossing twenty voxels ends.
 
-This project asks what learned enhancement does to this fine-scale connectivity: whether a network trained on
-voxel error alone raises voxel-wise accuracy but lowers retinotopic specificity below the classical CSD fODF it
-starts from, a loss that voxel-wise accuracy does not show and the retinotopic score does; and whether training it
-on paths as well removes that loss. Reference scans to train on are scarce in practice, so the networks are
-trained on 12 subjects, and the comparison is repeated with 35 and 100 to see how it changes with the amount of
-training data. The organisation itself is known; it is used as the reference that a tractogram either reproduces
+This project asks whether learned enhancement wins back the retinotopic specificity that degradation removes. A
+network corrects the classical CSD fODF of a degraded scan; its tractogram is scored against measured retinotopy
+on clinical-grade protocols and on one-factor sweeps of directions, voxel size and noise, and its gain over
+classical CSD is compared with how much classical CSD lost on each protocol. Two losses are compared: voxel error
+alone, which can raise voxel-wise accuracy without raising retinotopic specificity, and voxel error plus a
+path-consistency loss. Reference scans to train on are scarce in practice, so the networks are trained on 12
+subjects, and the comparison is repeated with 35 and 100 to see how it changes with the amount of training data. The organisation itself is known; it is used as the reference that a tractogram either reproduces
 or does not.
 
 ## What we do
@@ -24,7 +25,8 @@ or does not.
    retinotopy, so each streamline is compared with surrogates that keep one end and move the other to a point of
    the same area at the same distance. `RSI = 1 − median(error) / median(surrogate error)`: 0 is no better than
    distance alone, 1 is perfect.
-2. **Map the loss** of RSI as the HCP reference data are degraded towards clinical-grade protocols.
+2. **Map the loss** of RSI as the HCP reference data are degraded towards clinical-grade protocols, and along
+   one-factor sweeps of directions, voxel size and noise.
 3. **Train a network with a path-consistency loss.** A 3D U-Net corrects the classical CSD fODF of a degraded
    scan towards the reference fODF. A
    differentiable tracker follows short paths from seeds under the cortex through the predicted and the reference
@@ -32,20 +34,26 @@ or does not.
 4. **Compare each network with the classical CSD fODF it starts from** on voxel-wise accuracy (ACC), RSI and the
    path error: the distance between paths traced through the network's fODF and through the reference fODF on
    the test subjects.
-5. **Repeat with more training subjects** (35 and 100) and report how each comparison changes with training size.
+5. **Relate the gain to the loss.** On every protocol, the RSI a network gains over classical CSD is compared
+   with the RSI classical CSD loses against the reference.
+6. **Repeat with more training subjects** (35 and 100) and report how each comparison changes with training size.
 
 | | Hypothesis |
 |---|---|
 | H1 | On full-quality data, V1–V2, V2–V3 and V1–V3 streamlines have RSI > 0 |
 | H2 | A voxel-loss network gains more voxel-wise accuracy than retinotopic specificity (tested as: recovery of ACC > recovery of RSI, relative to classical CSD and the reference) |
 | H3 | Adding the path loss to the same network gives higher RSI on the clinical-grade protocols without lower voxel accuracy |
+| H4a | The RSI a network gains over classical CSD grows with the RSI classical CSD loses on the protocol (`path` and `voxel` separately) |
+| H4b | On every protocol, the `path` network is not worse than classical CSD on RSI |
 
 H1 to H3 form the confirmatory family. H3 is decided by two networks that differ only in the loss (`path` vs
 `voxel`). A second pre-specified family compares the networks with classical CSD on each clinical-grade protocol:
 RSI of `voxel` lower than classical CSD, RSI of `path` not worse than classical CSD, ACC of `path` higher than
 classical CSD, and path error of `path` lower than classical CSD and than `voxel`
 ([07-scoring.md](07-scoring.md#comparison-with-classical-csd-csd_comparison_testscsv-holm-within-this-family)).
-Both families are tested on the networks trained with 12 subjects. The same tests on the networks trained with 35
+A third family (H4) covers the clinical-grade protocols and the sweeps
+([07-scoring.md](07-scoring.md#degradation-degradation_testscsv-holm-within-this-family)).
+All three families are tested on the networks trained with 12 subjects. The same tests on the networks trained with 35
 and 100 subjects are the training-size analysis
 ([07-scoring.md](07-scoring.md#training-size-training_size_testscsv)).
 

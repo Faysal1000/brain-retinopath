@@ -1,11 +1,12 @@
-# Path-consistent learning preserves retinotopic V1–V2–V3 connectivity in learned enhancement of clinical-grade diffusion MRI
+# Learned fODF enhancement recovers retinotopic V1–V2–V3 connectivity lost on degraded clinical-grade diffusion MRI
 
 Short association fibres between visual areas V1, V2 and V3 link cortical points that represent the same location
-of the visual field. Diffusion MRI tractography can show this organisation, and classical CSD keeps most of it on
-clinical-grade scans. Networks that enhance fibre orientation estimates from such scans are trained and judged
-voxel by voxel. This repository tests what that enhancement does to retinotopic specificity when reference scans
-to train on are few, whether a path-consistency loss keeps it, and how both change with more training subjects,
-measured against each person's own measured retinotopy.
+of the visual field. Tractography on high-quality diffusion MRI shows this organisation. As the scan is degraded
+towards clinical-grade protocols (fewer directions, larger voxels, more noise), tractography with classical CSD
+loses part of it. This repository measures that loss against each person's own measured retinotopy and tests
+whether a network that enhances the CSD fibre orientation distribution of the degraded scan wins it back, and
+whether the gain grows with how much was lost. The network is trained with a voxel loss alone and with an added
+path-consistency loss, on 12, 35 and 100 training subjects.
 
 The code name is `retinopath`. Background, method and design are in [docs/01-overview.md](docs/01-overview.md).
 
