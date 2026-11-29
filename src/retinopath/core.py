@@ -63,7 +63,8 @@ CACHED_KEYS = (
 
 def check_cache_settings(cfg):
     """Record CACHED_KEYS in cache/settings.json; raise if the cache holds crops made with other values.
-    A key missing from an older file does not count as a change."""
+    A key missing from an older file does not count as a change, nor does a protocol added to or removed from
+    `protocols` (its files are named after it); changing an existing protocol does."""
     setting = lambda key: cfg[key] if "." not in key else cfg[key.split(".")[0]][key.split(".")[1]]
     signature = json.dumps({key: setting(key) for key in CACHED_KEYS}, sort_keys=True, default=str)
     path = cfg.P.cache / "settings.json"
@@ -71,7 +72,12 @@ def check_cache_settings(cfg):
         old = path.read_text()
         if old != signature:
             old_values, new_values = json.loads(old), json.loads(signature)
-            changed = [key for key in CACHED_KEYS if key in old_values and old_values[key] != new_values[key]]
+            differs = lambda old, new: (
+                any(old[name] != new[name] for name in old.keys() & new.keys())
+                if isinstance(old, dict) and isinstance(new, dict)
+                else old != new
+            )
+            changed = [key for key in CACHED_KEYS if key in old_values and differs(old_values[key], new_values[key])]
             if changed:
                 raise RuntimeError(
                     f"config.yaml changed in {changed} but {cfg.P.cache} holds files made with the old values. "

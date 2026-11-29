@@ -128,10 +128,10 @@ dataset would have.
 | `03_retinotopy_metric` | Reference tractogram and proximity bound (H1) | `h1_reference.csv` |
 | `04_protocol_map` | Classical methods on every protocol; probabilistic tracker | `protocols.csv` |
 | `05_training` | All network variants | `outputs/models/` |
-| `06_inference_eval` | Networks on the clinical-grade protocols (H2, H3); path error of CSD and the networks | `learned.csv`, `path_error.csv` |
+| `06_inference_eval` | Networks on the clinical-grade protocols (H2, H3) and on the degradation sweep (H4); path error of CSD and the networks | `learned.csv`, `path_error.csv`, `degradation.csv` |
 | `07_external_tests` | HCP 7T, HCP retest, NSD | `external_*.csv`, `retest_*.csv`, `nsd_run_overlap.csv` |
 | `08_ablations_robustness` | Other analysis choices, default sampling threshold, lobe width, ablations | `robustness.csv`, `sampling.csv` |
-| `09_stats_figures_tables` | Tests, comparison with classical CSD, training size, pairwise comparisons, summary tables | `*_tests.csv` (including `confirmatory_tests.csv`, `csd_comparison_tests.csv`, `training_size_tests.csv`), `*_results.csv` |
+| `09_stats_figures_tables` | Tests, comparison with classical CSD, training size, degradation, pairwise comparisons, summary tables | `*_tests.csv` (including `confirmatory_tests.csv`, `csd_comparison_tests.csv`, `training_size_tests.csv`, `degradation_tests.csv`), `*_results.csv` |
 | `10_figures` | Paper figures, from saved files only | `outputs/figures/fig*.pdf`, `.png` |
 
 Details: [05-preprocessing.md](05-preprocessing.md), [06-network.md](06-network.md), [07-scoring.md](07-scoring.md),

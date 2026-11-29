@@ -230,6 +230,20 @@ with classical CSD of every size into one table, with the column `n_train` and t
 each size and family. These rows describe how the effects change with the amount of training data; they are not
 part of the confirmatory family. Drawn as Figure 8.
 
+### Degradation (`degradation_tests.csv`, Holm within this family)
+
+Classical CSD, `path` and `voxel` are scored on P1 to P3 and on every protocol of `sweep_protocols` (notebook 06,
+`degradation.csv` and `path_error_degradation.csv`). For a subject and protocol, the severity is the reference RSI
+minus the RSI of classical CSD, and a network's gain is its RSI minus that of classical CSD (mean over training
+seeds, all seeds required).
+
+- **H4a.** For `path` and for `voxel`: per subject, the Spearman correlation between severity and gain across the
+  protocols (at least four); the correlations are tested > 0 over subjects (one-sided). Two tests.
+- **H4b.** On each protocol: RSI of `path` not worse than RSI of classical CSD by more than `stats.rsi_margin`.
+
+`degradation_results.csv` gives, per protocol and network, the median severity and the median gain with bootstrap
+intervals, and whether the protocol was a training input. Drawn as Figure 9.
+
 ### Other tests
 
 - **Pairwise comparisons** (`pairwise_tests.csv`, FDR). RSI of every pair of methods on each clinical-grade protocol,

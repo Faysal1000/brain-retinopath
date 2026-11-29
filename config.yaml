@@ -43,6 +43,7 @@ full:
   keep_raw: true            # false = delete the raw HCP diffusion folder after cropping
   run_protocols: [REF, P1, P2, P3, D64, D32, D12, V20, V25]   # protocols evaluated; names from `protocols`; REF must stay
   train_protocols: [P1, P2, P3, D32, T7]   # network inputs in training; names from protocols or extra_protocols
+  sweep_protocols: [D64, D32, D12, V20, V25, N30, N15, N10, N7]   # also scored with the path and voxel networks (degradation, H4)
 dev:
   n_test: 2
   n_train: 1
@@ -67,6 +68,7 @@ dev:
   hemis: [L]                # DEV crops the left hemisphere only
   run_protocols: [REF, P1, P2]   # DEV runs a subset of protocols
   train_protocols: [P1, P2]
+  sweep_protocols: [N15]
 
 hemis: [L, R]               # [L, R] or one of them. Cached.
 
@@ -83,7 +85,11 @@ protocols:
   D12: {shells: {1000: 12}, voxel: 1.25}
   V20: {shells: {1000: all, 2000: all, 3000: all}, voxel: 2.0}
   V25: {shells: {1000: all, 2000: all, 3000: all}, voxel: 2.5}
-clinical_protocols: [P1, P2, P3]     # confirmatory tests; learned methods run only here. Must be a subset of run_protocols.
+  N30: {shells: {1000: 32}, voxel: 2.0, snr: 30}       # noise sweep on the P2 acquisition
+  N15: {shells: {1000: 32}, voxel: 2.0, snr: 15}
+  N10: {shells: {1000: 32}, voxel: 2.0, snr: 10}
+  N7:  {shells: {1000: 32}, voxel: 2.0, snr: 7}
+clinical_protocols: [P1, P2, P3]     # confirmatory tests; all learned variants run here. Must be a subset of run_protocols.
 extra_protocols:                     # protocols used only for training (merged into `protocols` at load)
   T7: {shells: {1000: 64, 2000: 64}, voxel: 1.25}       # similar to the HCP 7T scan
 n_b0: 3                     # b=0 volumes kept per simulated protocol (at most 18). Cached.

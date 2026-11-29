@@ -36,6 +36,7 @@ The chosen block is merged over the top-level keys. Both blocks hold the same ke
 | `n_jobs` | CPU workers for the per-session steps | -2 (all cores but one) | a number, or negative to count back from all cores | Faster; about 2 GB of memory per worker |
 | `gpu_jobs` | Sessions at once in network inference (notebooks 06, 07) | 4 | 1 or more | File reading and writing overlap with GPU work; results do not depend on it |
 | `run_protocols` | Protocols evaluated | 9 | names under `protocols` | One more column of the grid |
+| `sweep_protocols` | Protocols also scored with the `path` and `voxel` networks, for the degradation analysis (H4) | D64, D32, D12, V20, V25, N30, N15, N10, N7 | names under `protocols` | Network inference, tracking and scoring of classical CSD and both networks on each (notebook 06) |
 
 `n_test`, `n_train`, `n_7t`, `n_retest` and `n_nsd` accept `-1`: every subject that qualifies is taken, and the
 sizes of the lists are printed when they are drawn. `n_val` is always a number. Validation subjects are drawn
@@ -77,14 +78,15 @@ P3: {shells: {1000: 20}, voxel: 2.5, snr: 15} # snr adds Rician noise at this b=
 ```
 
 `all` keeps every direction of a shell (90 in HCP 3T). Voxel size must be at least 1.25 mm. `REF` is the full
-acquisition. `clinical_protocols` are the ones used for the confirmatory tests and for the networks.
-`extra_protocols` are used for training only.
+acquisition. `clinical_protocols` are the ones used for the confirmatory tests; every network variant runs on them.
+`sweep_protocols` add the one-factor sweeps for the `path` and `voxel` networks. N30, N15, N10 and N7 are the P2
+acquisition with Rician noise added at b=0 SNR 30, 15, 10 and 7. `extra_protocols` are used for training only.
 
 ## What needs clearing after a change
 
 | Group | Keys | After a change |
 |---|---|---|
-| Cached | `seed`, `hemis`, `protocols`, `n_b0`, `crop_margin_mm`, `ref_voxel`, `sh_order_*`, `shells_in`, `ref_model`, `wm_mask_thr`, `rumba_iters`, `nsd.flip_x` | Delete `data/cache` (or `data/cache/dev`). The code stops and names the key otherwise |
+| Cached | `seed`, `hemis`, `protocols`, `n_b0`, `crop_margin_mm`, `ref_voxel`, `sh_order_*`, `shells_in`, `ref_model`, `wm_mask_thr`, `rumba_iters`, `nsd.flip_x` | Delete `data/cache` (or `data/cache/dev`). The code stops and names the key otherwise. Adding or removing a protocol needs nothing, since its files carry its name; changing an existing one does |
 | Tracking | `tracking.*`, `seeds_per_vertex`, `nsd.seeds_per_vertex` | Nothing; each tractogram records its settings and is tracked again when they differ |
 | Scoring | `prf.*`, `n_null`, `stats.*`, `nsd.ecc_max` | Nothing; scores are recomputed from cached tractograms |
 | Network | `model.*`, `patch`, `base_channels`, `train_protocols` | Delete the run folders in `outputs/models/`. A run that starts from scratch removes the cached outputs of the earlier network with the same name |
