@@ -23,7 +23,7 @@ The chosen block is merged over the top-level keys. Both blocks hold the same ke
 | `n_retest` | Test-retest subjects | 20 | about 20 | Tighter reproducibility interval |
 | `n_nsd` | NSD subjects | 8 | 8 | 4 GB per subject per run |
 | `train_seeds` | Seeds for the `path` and `voxel` networks | `[0, 1, 2]` | none | One more run of each per seed |
-| `variants` | Networks to train | 6 | `path, voxel, onestep, noanat, wmseeds, signal, mlp` | One training run each; the fODF-input variants need a CSD fit per training subject and protocol (notebook 02) |
+| `variants` | Networks to train | 6 | `path, voxel, onestep, noanat, wmseeds, signal, mlp, fodnet` | One training run each; the fODF-input variants need a CSD fit per training subject and protocol (notebook 02) |
 | `epochs`, `steps_per_epoch` | Training length per run, `epochs × steps_per_epoch` steps | 60, 500 | none | Time linear; raise if the validation curves of notebook 05 still fall at the end; a run started with another length must be deleted and retrained |
 | `max_train_hours` | Optional wall-clock limit per run | `null` (off) | none | A limit gives slower variants fewer steps; keep `null` for reported results |
 | `seeds_per_vertex` | Tractography seeds per V1–V3 vertex (about 2,000 vertices per subject on the HCP mesh) | 10 | none | More stable scores, linear tracking time |

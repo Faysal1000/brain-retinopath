@@ -32,7 +32,8 @@ CLASSICAL = {"csd": "msmt_csd", "rumba": "rumba"}  # label -> recon method ("csd
 
 
 def split_method(method):
-    """'csd+prob' -> ('csd', 'prob'); 'csd' -> ('csd', 'pft')."""
+    """'csd+prob' -> ('csd', 'prob'); 'csd' -> ('csd', 'pft'). Trackers: pft, prob, and retrack (pft with another
+    random stream: the same fODF and seeds tracked again, the control of the degradation analysis)."""
     base, _, tracker = method.partition("+")
     return base, tracker or "pft"
 
@@ -314,8 +315,10 @@ def tract(cfg, session, name, method, device="cpu", anat=None, tag=""):
         base, tracker = split_method(method)
         # every method on the crop grid with the same tissue maps
         fodf_volume = fodf(cfg, session, name, base, device, anat)
+        retrack = tracker == "retrack"
         streamlines = run_tracking(
-            on_ref_grid(fodf_volume, anat), anat["affine"], anat["pve"], seeds, cfg, cfg.seed, 1, tracker
+            on_ref_grid(fodf_volume, anat), anat["affine"], anat["pve"], seeds, cfg, cfg.seed + retrack, 1,
+            "pft" if retrack else tracker,
         )  # one thread: sessions run in parallel
         ends = endpoints(streamlines, anat, cfg)
         lower, higher, pair, keep = area_pairs(ends, anat)

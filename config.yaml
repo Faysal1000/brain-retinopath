@@ -150,7 +150,7 @@ model:
     one_step: false         # ablation: direction loss along reference paths, no accumulation
   seed_where: cortex        # cortex | wm (ablation: path seeds anywhere in white matter)
   use_anat: true            # anatomical input channels (the noanat ablation turns them off)
-  kind: refine              # refine (CSD fODF + U-Net correction) | unet | mlp; the baselines set their own
+  kind: refine              # refine (CSD fODF + U-Net correction) | unet | mlp | fodnet; the baselines set their own
   input: fodf               # fodf (CSD fODF of the degraded scan) | signal (per-shell signal SH); fodf for refine
   amp: true                 # mixed precision (CUDA only)
   compile: false            # torch.compile the network before training

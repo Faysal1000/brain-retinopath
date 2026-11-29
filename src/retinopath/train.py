@@ -51,11 +51,11 @@ def load_volumes(cfg, subject_ids, protocols, device):
     return volumes
 
 
-def sample_batch(cfg, volumes, protocols, batch_size, generator, device):
-    """B random cubic patches (random subject and protocol). 70% are centred near a V1-V3 seed (within +-patch/4),
-    the rest anywhere. Returns stacked x, y, anat, path seeds and inward normals (B, S, 3) in patch-voxel units
+def sample_batch(cfg, volumes, protocols, batch_size, generator, device, patch=None):
+    """B random cubic patches of `patch` voxels (default cfg.patch; random subject and protocol). 70% are centred
+    near a V1-V3 seed (within +-patch/4), the rest anywhere. Returns stacked x, y, anat, path seeds and inward normals (B, S, 3) in patch-voxel units
     (at least 2 voxels from the border), and valid (B, S): all False when the patch holds no usable seed."""
-    patch, n_seeds, settings = cfg.patch, cfg.model.path.seeds_per_patch, cfg.model
+    patch, n_seeds, settings = patch or cfg.patch, cfg.model.path.seeds_per_patch, cfg.model
     inputs, targets, anatomy, seed_points, inward_normals, valid = [], [], [], [], [], []
     for _ in range(batch_size):  # positions are drawn on the CPU; only the patches are cut on the device
         volume = volumes[int(torch.randint(len(volumes), (1,), generator=generator))]
@@ -108,6 +108,12 @@ def losses(cfg, model, tracer, batch, steps, scale, amp_dev):
     with torch.autocast(amp_dev, enabled=bool(settings.amp) and amp_dev == "cuda"):
         pred = model(net_in(cfg, inputs, anat))
     pred = pred.float()
+    margin = (target.shape[-1] - pred.shape[-1]) // 2  # FOD-Net in train mode: only the voxels with full context
+    if margin:
+        inner = (slice(None), slice(None)) + (slice(margin, -margin),) * 3
+        target, anat = target[inner], anat[inner]
+        seeds = seeds - margin
+        valid = valid & ((seeds > 2) & (seeds < pred.shape[-1] - 3)).all(-1)
     wm = anat[:, :1]
     mask = (wm > cfg.wm_mask_thr).float()
     parts = {
@@ -133,7 +139,7 @@ def predict(cfg, model, inputs, anat, device):
     tensor = torch.as_tensor(
         np.concatenate([inputs.astype(np.float32), anat]) if cfg.model.use_anat else inputs.astype(np.float32)
     )[None].to(device)
-    multiple = 2 ** (cfg.model.levels - 1)
+    multiple = 1 if getattr(model, "margin", 0) else 2 ** (cfg.model.levels - 1)  # FOD-Net pads itself
     padding = [(-length) % multiple for length in tensor.shape[2:]]
     tensor = F.pad(tensor, (0, padding[2], 0, padding[1], 0, padding[0]))
     with torch.autocast(device.type, enabled=bool(cfg.model.amp) and device.type == "cuda"):
@@ -249,11 +255,24 @@ def train(cfg, variant="path", seed=0, subjects=None):
     )  # fODF coefficient scale
 
     model = build_model(cfg, kind).to(device)
+    if kind == "fodnet" and previous is None:  # per-coefficient mean and std of input and target in white and grey matter
+        sums = {key: torch.zeros(3, model.n_coefficients, dtype=torch.float64) for key in ("x", "y")}  # float64 on the CPU
+        for volume in train_volumes:
+            tissue = (volume["anat"][0] + volume["anat"][1]) > 0.5
+            for key, values in [("x", volume["x"][name][:, tissue]) for name in protocols] + [("y", volume["y"][:, tissue])]:
+                values = values.cpu().double()
+                sums[key] += torch.stack([torch.full_like(values[:, 0], values.shape[1]), values.sum(1), (values**2).sum(1)])
+        moments = [(total[1] / total[0], (total[2] / total[0] - (total[1] / total[0]) ** 2).clamp(min=1e-12).sqrt()) for total in (sums["x"], sums["y"])]
+        model.set_stats(*[value.float().to(device) for pair in moments for value in pair])
     if cfg.model.compile:
         model = torch.compile(model)
     tracer = PathTracer(cfg.sh_order_out, cfg.model.path.cone_deg, cfg.model.path.sharpen).to(device)
     shared_batch = cfg.P.out / "models" / "batch.json"
-    if previous or cfg.batch_size != "auto" or device.type != "cuda" or shared_batch.exists():
+    if cfg.model.batch:  # set by the variant (FOD-Net); never above an integer batch_size of config.yaml
+        batch_size = int(previous["meta"]["batch"]) if previous else int(cfg.model.batch)
+        if not previous and cfg.batch_size != "auto":
+            batch_size = min(batch_size, int(cfg.batch_size))
+    elif previous or cfg.batch_size != "auto" or device.type != "cuda" or shared_batch.exists():
         batch_size = auto_batch(
             cfg,
             model,
@@ -390,7 +409,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
             cfg,
             network,
             tracer,
-            sample_batch(cfg, train_volumes, protocols, batch_size, generator, device),
+            sample_batch(cfg, train_volumes, protocols, batch_size, generator, device, cfg.model.train_patch),
             path_steps,
             scale,
             device.type,

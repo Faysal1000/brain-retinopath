@@ -43,7 +43,7 @@ or does not.
 | H1 | On full-quality data, V1–V2, V2–V3 and V1–V3 streamlines have RSI > 0 |
 | H2 | A voxel-loss network gains more voxel-wise accuracy than retinotopic specificity (tested as: recovery of ACC > recovery of RSI, relative to classical CSD and the reference) |
 | H3 | Adding the path loss to the same network gives higher RSI on the clinical-grade protocols without lower voxel accuracy |
-| H4a | The RSI a network gains over classical CSD grows with the RSI classical CSD loses on the protocol (`path` and `voxel` separately) |
+| H4a | The RSI a network gains over classical CSD grows with the RSI classical CSD loses on the protocol (`path` and `voxel` separately), more than for classical CSD tracked a second time |
 | H4b | On every protocol, the `path` network is not worse than classical CSD on RSI |
 
 H1 to H3 form the confirmatory family. H3 is decided by two networks that differ only in the loss (`path` vs
@@ -120,7 +120,7 @@ flowchart LR
 ```
 
 Methods compared on the same footing: classical CSD, RUMBA-SD, CSD after denoising or after interpolation, a
-voxel-wise MLP and a U-Net that read the diffusion signal, the CSD-correcting network with the voxel loss only and
+voxel-wise MLP and a U-Net that read the diffusion signal, FOD-Net (Zeng et al. 2022), the CSD-correcting network with the voxel loss only and
 with the path loss, its ablations, and a proximity-only bound that ignores diffusion. Probabilistic tracking of the
 same fODFs checks that conclusions do not depend on the tracker. Besides the measured pRF maps, every tractogram
 is also scored with the group-average pRF maps and with an anatomical atlas (Benson 2014), the only key a clinical

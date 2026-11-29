@@ -233,16 +233,23 @@ part of the confirmatory family. Drawn as Figure 8.
 ### Degradation (`degradation_tests.csv`, Holm within this family)
 
 Classical CSD, `path` and `voxel` are scored on P1 to P3 and on every protocol of `sweep_protocols` (notebook 06,
-`degradation.csv` and `path_error_degradation.csv`). For a subject and protocol, the severity is the reference RSI
-minus the RSI of classical CSD, and a network's gain is its RSI minus that of classical CSD (mean over training
-seeds, all seeds required).
+`degradation.csv` and `path_error_degradation.csv`). A network's gain on a protocol is its RSI minus that of
+classical CSD (mean over training seeds, all seeds required). The severity of a protocol for a subject is the median,
+over the other test subjects, of the reference RSI minus the RSI of classical CSD. It is taken from the other
+subjects because the subject's own CSD RSI is part of its gain: with the same value in both, CSD noise alone makes
+them correlate. The control is classical CSD tracked again with another random stream (`csd+retrack`): the same
+fODF and seeds, so its gain is tracking noise only.
 
 - **H4a.** For `path` and for `voxel`: per subject, the Spearman correlation between severity and gain across the
   protocols (at least four); the correlations are tested > 0 over subjects (one-sided). Two tests.
+- **H4a control.** For `path` and for `voxel`: the same correlation is larger than the control's (paired over
+  subjects, one-sided). Two tests.
 - **H4b.** On each protocol: RSI of `path` not worse than RSI of classical CSD by more than `stats.rsi_margin`.
 
-`degradation_results.csv` gives, per protocol and network, the median severity and the median gain with bootstrap
-intervals, and whether the protocol was a training input. Drawn as Figure 9.
+`degradation_results.csv` gives, per protocol, for `path`, `voxel` and the control, the median severity (the
+subject's own value) and the median gain with bootstrap intervals, and whether the protocol was a training input.
+`degradation_descriptive.csv` gives, outside the family, the correlations with the subject's own severity and the
+control's correlations with both severities. Drawn as Figure 9.
 
 ### Other tests
 

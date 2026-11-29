@@ -39,9 +39,21 @@ diffusion signal (45 channels) and the anatomy directly to the fODF.
 **`VoxelMLP`** (`mlp`). Four 1×1×1 convolutions of width 256 with SiLU and an output layer on the signal input: a
 per-voxel network without spatial context, in the spirit of Karimi et al. (2021). About 0.22 million parameters.
 
-The architecture is kept plain on purpose: `path` and `voxel` differ only in the loss.
+**`FODNet`** (`fodnet`). FOD-Net (Zeng et al. 2022), the published network, as a competing method. Four 3×3×3
+convolutions without padding, each with batch norm and a GLU, reduce the 9³ neighbourhood of the CSD fODF to one
+feature vector; a joint layer and one head per SH order (0 to 8) give a residual and a sigmoid gate for that order's
+coefficients; the output is the centre voxel of the input plus the gated residual. Input and output are normalised
+per coefficient with the mean and standard deviation of the training data in white and grey matter (computed at
+the start of training and stored with the weights). The linear layers are written as 1×1×1 convolutions, so one
+pass over a volume equals the original applied at every voxel; with the same weights the output matches the
+authors' code to 1e-15. In training it returns only the voxels with a full 9³ neighbourhood; at inference it pads
+the input with zeros by 4 voxels, as the original does, and runs in 48³ tiles. About 48 million parameters. No
+anatomical input, voxel loss, the same training subjects, steps and model selection as the other networks. Code:
+CC BY-NC-SA 4.0, https://github.com/ruizengalways/FOD-Net; re-implemented here, not copied.
 
-`build_model(cfg, kind)` builds `refine`, `unet` or `mlp` with the channel counts from `config.yaml`.
+The architecture of our network is kept plain on purpose: `path` and `voxel` differ only in the loss.
+
+`build_model(cfg, kind)` builds `refine`, `unet`, `mlp` or `fodnet` with the channel counts from `config.yaml`.
 
 ## Soft tracker (`PathTracer`)
 
@@ -95,6 +107,7 @@ indices of the patch.
 | `wmseeds` | Path seeds at random white-matter voxels (wm > 0.9) with random start directions | Does seeding under the cortex matter? |
 | `signal` | `UNet3D` on the per-shell SH of the diffusion signal (no CSD input), voxel loss only | Does starting from classical CSD matter? |
 | `mlp` | `VoxelMLP` on the signal, voxel loss only | A network without spatial context |
+| `fodnet` | `FODNet` on the CSD fODF, no anatomy, voxel loss only; 24³ training patches, 4 per step | Does our network beat a published one? |
 
 `path` and `voxel` are trained once per entry of `train_seeds`; the others with the first seed only
 (`jobs.train_commands`). Several seeds are needed because tractography amplifies small fODF differences: two
