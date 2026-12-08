@@ -120,7 +120,7 @@ flowchart LR
 ```
 
 Methods compared on the same footing: classical CSD, RUMBA-SD, CSD after denoising or after interpolation, a
-voxel-wise MLP and a U-Net that read the diffusion signal, FOD-Net (Zeng et al. 2022), the CSD-correcting network with the voxel loss only and
+voxel-wise MLP and a U-Net that read the diffusion signal, the CSD-correcting network with the voxel loss only and
 with the path loss, its ablations, and a proximity-only bound that ignores diffusion. Probabilistic tracking of the
 same fODFs checks that conclusions do not depend on the tracker. Besides the measured pRF maps, every tractogram
 is also scored with the group-average pRF maps and with an anatomical atlas (Benson 2014), the only key a clinical

@@ -71,8 +71,8 @@ class VoxelMLP(nn.Module):
 
 
 class FODRefine(nn.Module):
-    """Input fODF (first n_coefficients channels, then anatomy) plus a U-Net correction (as in FOD-Net, Zeng et al.
-    2022). The head starts at zero, so training starts from the input fODF."""
+    """Input fODF (first n_coefficients channels, then anatomy) plus a U-Net correction.
+    The head starts at zero, so training starts from the input fODF."""
 
     def __init__(self, n_coefficients, base=48, levels=3, in_channels=None):
         super().__init__()
@@ -85,73 +85,6 @@ class FODRefine(nn.Module):
         return x[:, : self.n_coefficients] + self.net(x)
 
 
-class FODNet(nn.Module):
-    """FOD-Net (Zeng et al. 2022, Med Image Anal 79:102431), re-implemented from its published description and code,
-    as a competing method. Four 3x3x3 valid convolutions with batch norm and GLU turn the 9^3 neighbourhood of the
-    input fODF into one feature vector; a joint layer and one head per SH order give a residual and a sigmoid gate for
-    that order's coefficients; the output is the input's centre voxel plus the gated residual. Input and output are
-    normalised per coefficient with statistics of the training data (`set_stats`). The linear layers are 1x1x1
-    convolutions, so one pass over a volume equals the original network applied at every voxel. Train mode returns the
-    valid part (`margin` voxels smaller on every side); eval mode zero-pads the input by `margin` first, as the original
-    test script does, and returns the input's size, computed in tiles of `tile` voxels."""
-
-    margin = 4
-
-    def __init__(self, n_coefficients, tile=48):
-        super().__init__()
-        block = lambda c_in, c_out, kernel: nn.Sequential(
-            nn.Conv3d(c_in, c_out, kernel), nn.BatchNorm3d(c_out), nn.GLU(dim=1)
-        )  # GLU halves the channels
-        self.trunk = nn.Sequential(
-            block(n_coefficients, 256, 3), block(128, 512, 3), block(256, 1024, 3), block(512, 2048, 3), block(1024, 2048, 1)
-        )
-        order = int(round((np.sqrt(8 * n_coefficients + 1) - 3) / 2))
-        self.sizes = [2 * degree + 1 for degree in range(0, order + 1, 2)]  # coefficients per even SH order
-        assert sum(self.sizes) == n_coefficients
-        self.heads = nn.ModuleList(
-            nn.Sequential(
-                block(1024, 1024, 1), block(512, 512, 1), block(256, 512, 1), block(256, 512, 1), block(256, 512, 1),
-                nn.Conv3d(256, 2 * size, 1),
-            )
-            for size in self.sizes
-        )
-        for name, value in (("in_mean", 0.0), ("in_std", 1.0), ("out_mean", 0.0), ("out_std", 1.0)):
-            self.register_buffer(name, torch.full((n_coefficients,), value))
-        self.n_coefficients, self.tile = n_coefficients, tile
-
-    def set_stats(self, in_mean, in_std, out_mean, out_std):
-        for name, value in zip(("in_mean", "in_std", "out_mean", "out_std"), (in_mean, in_std, out_mean, out_std)):
-            getattr(self, name).copy_(torch.as_tensor(value, dtype=torch.float32))
-
-    def valid(self, x):
-        """(B, C, X, Y, Z) fODF -> prediction for the voxels at least `margin` from the border."""
-        channel = lambda name: getattr(self, name)[None, :, None, None, None]
-        normed = (x[:, : self.n_coefficients] - channel("in_mean")) / channel("in_std")
-        joint = self.trunk(normed)
-        residual = []
-        for head, size in zip(self.heads, self.sizes):
-            out = head(joint)
-            residual.append(out[:, :size] * torch.sigmoid(out[:, size:]))
-        m = self.margin
-        centre = normed[:, :, m:-m, m:-m, m:-m]
-        return (torch.cat(residual, 1) + centre) * channel("out_std") + channel("out_mean")
-
-    def forward(self, x):
-        if self.training:
-            return self.valid(x)
-        m, tile = self.margin, self.tile
-        padded = F.pad(x[:, : self.n_coefficients], (m, m, m, m, m, m))
-        out = torch.zeros((x.shape[0], self.n_coefficients) + tuple(x.shape[2:]), device=x.device)
-        for b in range(x.shape[0]):  # one sample and one tile at a time: memory stays at one tile
-            for i in range(0, x.shape[2], tile):
-                for j in range(0, x.shape[3], tile):
-                    for k in range(0, x.shape[4], tile):
-                        window = padded[b : b + 1, :, i : i + tile + 2 * m, j : j + tile + 2 * m, k : k + tile + 2 * m]
-                        part = self.valid(window).float()
-                        out[b : b + 1, :, i : i + part.shape[2], j : j + part.shape[3], k : k + part.shape[4]] = part
-        return out
-
-
 VARIANTS = {  # name -> changes to cfg.model; "kind" picks the network (default cfg.model.kind)
     "path": {},  # proposed: voxel loss + path-consistency loss
     "voxel": {"lambda_path": 0.0},  # same network, voxel loss only (the H3 control)
@@ -160,9 +93,6 @@ VARIANTS = {  # name -> changes to cfg.model; "kind" picks the network (default 
     "wmseeds": {"seed_where": "wm"},  # ablation: path seeds anywhere in white matter
     "signal": {"lambda_path": 0.0, "input": "signal", "kind": "unet"},  # baseline: U-Net from the diffusion signal
     "mlp": {"lambda_path": 0.0, "input": "signal", "kind": "mlp"},  # baseline: voxel-wise MLP, no spatial context
-    # competing method: FOD-Net on the CSD fODF, voxel loss; trained on 24^3 patches, 4 at a time (16^3 valid outputs
-    # each: 16,384 voxels per step; the original trains on 256 voxels per step)
-    "fodnet": {"lambda_path": 0.0, "use_anat": False, "kind": "fodnet", "batch": 4, "train_patch": 24},
 }
 
 
@@ -182,12 +112,10 @@ def input_sources(cfg):
 
 
 def build_model(cfg, kind="unet"):
-    """kind: refine | unet | mlp | fodnet. Input channels: n_coef(sh_order_out) for fODF input (refine) or
+    """kind: refine | unet | mlp. Input channels: n_coef(sh_order_out) for fODF input (refine) or
     len(shells_in) * n_coef(sh_order_in) for signal input, plus N_ANAT if use_anat; output: n_coef(sh_order_out)."""
     out_channels = n_coef(cfg.sh_order_out)
     anat_channels = N_ANAT if cfg.model.use_anat else 0
-    if kind == "fodnet":
-        return FODNet(out_channels)
     if kind == "refine":
         return FODRefine(out_channels, cfg.base_channels, cfg.model.levels, out_channels + anat_channels)
     in_channels = len(cfg.shells_in) * n_coef(cfg.sh_order_in) + anat_channels
