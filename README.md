@@ -1,25 +1,33 @@
-# Learned fODF enhancement recovers retinotopic V1–V2–V3 connectivity lost on degraded clinical-grade diffusion MRI
+# Retinotopy as an in-vivo benchmark for visual-cortex tractography
+
+Code for the paper _Retinotopy as an in-vivo benchmark for visual-cortex tractography: classical and learned fiber
+orientation estimation on degraded diffusion MRI_
 
 Short association fibres between visual areas V1, V2 and V3 link cortical points that represent the same location
-of the visual field. Tractography on high-quality diffusion MRI shows this organisation. As the scan is degraded
-towards clinical-grade protocols (fewer directions, larger voxels, more noise), tractography with classical CSD
-loses part of it. This repository measures that loss against each person's own measured retinotopy and tests
-whether a network that enhances the CSD fibre orientation distribution of the degraded scan wins it back, and
-whether the gain grows with how much was lost. The network is trained with a voxel loss alone and with an added
-path-consistency loss, on 12, 35 and 100 training subjects.
+of the visual field. This repository turns that organisation into a benchmark for tractography. Each V1–V3
+streamline is scored against the person's own measured 7T retinotopy (HCP pRF maps) with the retinotopic
+specificity index (RSI), which compares its endpoint error with distance-matched surrogates, so that cortical
+proximity alone scores zero. The pRF maps are never used as network input or target.
+
+With the benchmark we measure how much retinotopic specificity classical CSD loses as the scan is degraded towards
+clinical-grade protocols (fewer directions, larger voxels, more noise), and how much learned fODF enhancement wins
+back. Methods scored with the same seeds and tracker: classical CSD, RUMBA-SD, CSD after MP-PCA denoising or
+interpolation, FOD-Net (Zeng et al. 2022, re-implemented), a signal U-Net, a voxel-wise MLP, and our CSD-correcting
+network FODRefine trained with a voxel loss (`voxel`) or with an added path-consistency loss (`path`), on 12, 35
+and 100 training subjects. External tests use acquired HCP 7T diffusion and the Natural Scenes Dataset.
 
 The code name is `retinopath`. Background, method and design are in [docs/01-overview.md](docs/01-overview.md).
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `config.yaml` | All paths and settings, each documented in place |
-| `notebooks/` | The experiment, `00` to `10`, run in order |
-| `src/retinopath/` | Library used by the notebooks |
-| `scripts/` | Setup, data download, running the notebooks |
-| `docs/` | Documentation (list below) |
-| `data/`, `outputs/` | Created at run time, not tracked |
+| Path                | Contents                                         |
+| ------------------- | ------------------------------------------------ |
+| `config.yaml`       | All paths and settings, each documented in place |
+| `notebooks/`        | The experiment, `00` to `10`, run in order       |
+| `src/retinopath/`   | Library used by the notebooks                    |
+| `scripts/`          | Setup, data download, running the notebooks      |
+| `docs/`             | Documentation (list below)                       |
+| `data/`, `outputs/` | Created at run time, not tracked                 |
 
 ## Run on macOS (Apple silicon)
 
@@ -29,12 +37,15 @@ one hemisphere, short training).
 ```bash
 bash scripts/setup.sh
 ```
+
 ```bash
 cp .env.example .env    # then add your HCP keys, see docs/02-data.md
 ```
+
 ```bash
 bash scripts/download_data.sh dev
 ```
+
 ```bash
 bash scripts/run_all.sh dev
 ```
@@ -44,18 +55,23 @@ bash scripts/run_all.sh dev
 ```bash
 sudo apt update && sudo apt install -y python3 python3-venv python3-pip python3-dev git tmux
 ```
+
 ```bash
 git clone https://github.com/Faysal1000/brain-retinopath.git retinopath && cd retinopath
 ```
+
 ```bash
 bash scripts/setup.sh
 ```
+
 ```bash
 cp .env.example .env    # then add your HCP keys, see docs/02-data.md
 ```
+
 ```bash
 bash scripts/download_data.sh
 ```
+
 ```bash
 bash scripts/run_all.sh full
 ```
@@ -78,6 +94,13 @@ Read the pages in order; each builds on the ones before it.
 7. [Scoring](docs/07-scoring.md): tractography, retinotopic scores, statistics
 8. [Code](docs/08-code.md): files, modules, cached steps, outputs, file formats
 9. [Development experiments](docs/09-development.md): how the network and the loss settings were chosen
+
+## FOD-Net
+
+`model.FODNet` re-implements the published FOD-Net architecture (Zeng et al., Medical Image Analysis 79:102431, 2022) from its paper and code (https://github.com/ruizengalways/FOD-Net, CC BY-NC-SA 4.0); with the same weights its
+output matches the authors' code to 1e-15. It is trained on our data with the same subjects, steps and model
+selection as the other networks (variant `fodnet`, see [docs/06-network.md](docs/06-network.md)). Cite Zeng et al.
+(2022) when you use it.
 
 ## Data terms
 

@@ -28,7 +28,7 @@ full:
   n_retest: 20              # HCP retest subjects with retinotopy (about 20 exist)
   n_nsd: 8                  # NSD subjects, 0 to 8
   train_seeds: [0, 1, 2]    # training seeds of `path` and `voxel`; the other variants use the first only
-  variants: [path, voxel, onestep, noanat, signal, mlp]   # of path, voxel, onestep, noanat, wmseeds, signal, mlp;
+  variants: [path, voxel, onestep, noanat, signal, mlp, fodnet]   # of path, voxel, onestep, noanat, wmseeds, signal, mlp, fodnet;
                             # path and voxel are required for H3
   max_train_hours: null     # null = every run trains all steps; a number stops runs early (keep null for results)
   epochs: 60                # training length = epochs * steps_per_epoch; retrain after a change
