@@ -10,9 +10,12 @@ per-subject scores; network scores are averaged over training seeds within a sub
   CSD loss        reference - CSD on the 12 protocols (24 tests)
   networks        FODRefine-path and FODRefine-voxel - CSD on the 12 protocols (48 tests per training size)
   training size   100 - 12 training subjects, both variants, P1-P3 (12 tests)
+  noise           CSD on P2 - CSD on N30, N15, N10 and N7, which add noise to P2 (8 tests)
   FOD-Net         FOD-Net against CSD, FODRefine-voxel and FODRefine-path on P1-P3 in RSI (both nulls), ACC and path error (36 tests)
   acquired        every network - CSD on the HCP 7T diffusion scans (n = 40; 8, 4 and 10 tests at 12, 35 and 100 training subjects)
                   and on NSD (n = 8, same numbers)
+  fixed mix       every contrast that is established in the families above, repeated at the mix of area pairs of the baseline: mean of the
+                  within-pair differences, weighted by the share of each pair among the streamlines of CSD with valid pRF ends
 Output: analyses/two_null_tests.csv. Run: python two_null_tests.py (project .venv; RESULTS_ROOT as in geodesic_null.py)
 """
 import os
@@ -56,6 +59,9 @@ for null, column in NULLS.items():
     for protocol in PROTOCOLS:
         w = wide(data[12], column, protocol)
         add("CSD loss", null, "", protocol, "reference - CSD", "RSI", reference[column].reindex(w.index), w.csd)
+    clean = wide(data[12], column, "P2").csd
+    for protocol in ("N30", "N15", "N10", "N7"):
+        add("noise", null, "", protocol, "CSD on P2 - CSD", "RSI", clean, wide(data[12], column, protocol).csd.reindex(clean.index))
     for n in RES:
         for variant in ("path", "voxel"):
             for protocol in PROTOCOLS:
@@ -100,10 +106,53 @@ for dataset, name in (("HCP 7T", "external_7t.csv"), ("NSD", "external_nsd.csv")
 
 out = pd.DataFrame(rows)
 for family, group in out.groupby("family"):
-    assert len(group) == {"CSD loss": 24, "training size": 12, "FOD-Net": 36, "leaderboard, 12": 60, "leaderboard, 35": 36, "leaderboard, 100": 54, **{f"{d}, {n}": k for d in ("HCP 7T", "NSD") for n, k in ((12, 8), (35, 4), (100, 10))}}.get(family, 48), (family, len(group))
+    assert len(group) == {"CSD loss": 24, "training size": 12, "noise": 8, "FOD-Net": 36, "leaderboard, 12": 60, "leaderboard, 35": 36, "leaderboard, 100": 54, **{f"{d}, {n}": k for d in ("HCP 7T", "NSD") for n, k in ((12, 8), (35, 4), (100, 10))}}.get(family, 48), (family, len(group))
     out.loc[group.index, "p_holm"] = S.correct(group.p, "holm")
 out["established"] = ""
-for key, group in out[out.metric == "RSI"].groupby(["family", "protocol", "contrast"]):
-    both = len(group) == 2 and (group.p_holm < 0.05).all() and np.sign(group["median"]).nunique() == 1 and group["median"].abs().min() >= MINIMUM
-    out.loc[group.index, "established"] = "yes" if both else "no"
+
+
+def verdicts(frame):
+    for key, group in frame[frame.metric == "RSI"].groupby(["family", "n_train", "protocol", "contrast"]):
+        both = len(group) == 2 and (group.p_holm < 0.05).all() and np.sign(group["median"]).nunique() == 1 and group["median"].abs().min() >= MINIMUM
+        frame.loc[group.index, "established"] = "yes" if both else "no"
+
+
+verdicts(out)
+
+# the established contrasts at a fixed mix of area pairs
+PAIRS = ("V1-V2", "V2-V3", "V1-V3")
+acquired = {12: scores(RES[12], "external_7t.csv"), 35: scores(RES[35], "external_7t.csv"), 100: scores(os.path.join(ROOT, "fodnet_train100", "results"), "external_7t.csv")}
+
+
+def fixed_mix(minuend, subtrahend, counts):
+    """minuend, subtrahend: scores within each pair (callable: pair -> Series by subject); counts: streamlines of the baseline per pair."""
+    counts = pd.concat({pair: counts(pair) for pair in PAIRS}, axis=1)
+    within = pd.concat({pair: minuend(pair) - subtrahend(pair) for pair in PAIRS}, axis=1).reindex(counts.index)
+    return (within * counts.div(counts.sum(axis=1), axis=0)).sum(axis=1, skipna=False).where(within.notna().all(axis=1))
+
+
+chosen, rows = out[(out.established == "yes") & (out.null == "straight-line")], []
+seen = set()
+for r in chosen.itertuples():
+    method = r.contrast.split(" - ")[0].split(",")[0]
+    if (r.protocol, r.contrast, r.n_train) in seen:  # the same contrast in two families
+        continue
+    seen.add((r.protocol, r.contrast, r.n_train))
+    for null, stem in (("straight-line", "rsi_ree_"), ("geodesic", "rsi_ree_geodesic_")):
+        table = acquired[r.n_train].assign(protocol="HCP 7T") if r.protocol == "HCP 7T" else data[r.n_train or 12]
+        csd = lambda pair, protocol=r.protocol: wide(table, stem + pair, protocol).csd  # noqa: E731
+        counts = lambda pair: wide(table, "n_" + pair, r.protocol).csd  # noqa: E731
+        if r.family == "CSD loss":
+            d = fixed_mix(lambda pair: reference[stem + pair], csd, counts)
+        elif r.family == "noise":
+            d = fixed_mix(lambda pair: csd(pair, "P2"), csd, counts)
+        elif r.family == "training size":
+            d = fixed_mix(lambda pair: wide(data[100], stem + pair, r.protocol)[method], lambda pair: wide(data[12], stem + pair, r.protocol)[method], counts)
+        else:
+            d = fixed_mix(lambda pair: wide(table, stem + pair, r.protocol)[method], csd, counts)
+        rows.append(dict(family="fixed mix", null=null, n_train=r.n_train, protocol=r.protocol, contrast=r.contrast, metric="RSI", **S.paired_test(d, n_boot=10_000)))
+again = pd.DataFrame(rows)
+again["p_holm"], again["established"] = S.correct(again.p, "holm"), ""
+verdicts(again)
+out = pd.concat([out, again], ignore_index=True)
 out.to_csv(os.path.join(os.environ.get("ANALYSES_OUT", HERE), "two_null_tests.csv"), index=False)

@@ -1,11 +1,11 @@
-"""The hypothesis tests with both nulls (Table 3, Supplementary Table S2), the area pairs (S8c) and the alternative keys (S9).
+"""The hypothesis tests with both nulls (Table 3, Supplementary Table S2), the area pairs (S8c) and the alternative keys (S10).
 
 Every RSI-based hypothesis test of notebook 09 is repeated with rsi_ree_geodesic_all (surrogates matched by distance along the white
 surface) next to rsi_ree_all (straight-line distance), at 12, 35 and 100 training subjects, from the per-subject result files. The
 straight-line rows reproduce confirmatory_tests.csv, csd_comparison_tests.csv and degradation_tests.csv (checked at the end).
 
 1. H2, H3, the RSI tests of the directional comparison with CSD, H4a, the H4a control and H4b, under both nulls.
-2. Area pairs: RSI difference to CSD on P1-P3 and D12, under both nulls, pooled over the pairs, at a fixed mix of pairs (mean of the
+2. Area pairs: RSI difference to CSD on P1-P3 and D12 (V20 and V25: the reference alone), under both nulls, pooled over the pairs, at a fixed mix of pairs (mean of the
    within-pair differences weighted by CSD's share of each pair among its streamlines with valid pRF ends) and within each pair, for
    the reference, FODRefine-path (12, 35, 100 training subjects), FODRefine-voxel and FOD-Net (100). Holm correction over the 18
    within-pair tests on P3 with 100 training subjects (three networks, three pairs, two nulls).
@@ -117,11 +117,13 @@ def with_share(frame):
 
 
 reference = with_share(pd.read_csv(os.path.join(RES[12], "h1_reference.csv")).query("method == 'msmt_csd'")).set_index("sid")
-for protocol in CLINICAL + ["D12"]:
+for protocol in CLINICAL + ["D12", "V20", "V25"]:
     source = pd.concat([read(RES[12], "protocols.csv"), read(RES[12], "degradation.csv")])
     base = with_share(source[(source.method == "csd") & (source.protocol == protocol)].drop_duplicates("sid")).set_index("sid")
     add("area pairs", "", "", protocol, "V1-V2 share, csd", S.paired_test(base.v1v2_share, n_boot=B))
     by_pair("reference", "", protocol, reference.reindex(base.index), base)
+    if protocol in ("V20", "V25"):  # the reference alone
+        continue
     for n_train, folder, variants in ((12, RES[12], ("path",)), (35, RES[35], ("path",)), (100, RES[100], ("path", "voxel")), (100, F100, ("fodnet",))):
         if folder == F100 and protocol not in CLINICAL:
             continue  # FOD-Net is scored on P1-P3

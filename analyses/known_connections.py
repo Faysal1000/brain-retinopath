@@ -150,6 +150,11 @@ def conditions(mix_ref, mix_csd, mix_net):
     c["change|chance: all surface"] = mixture(ORDERED, straight=0.0)
     c["change|pairs: CSD"] = mixture(ORDERED, mix=mix_csd)
     c["change|pairs: network"] = mixture(ORDERED, mix=mix_net)
+    for share in (0.4, 0.8):  # all unordered connections by one or the other kind of proximity, at other shares of ordered connections
+        c[f"swap|{share} straight"], c[f"swap|{share} surface"] = mixture(share, straight=1.0), mixture(share, straight=0.0)
+    c["change|longer 40%"] = mixture(ORDERED)
+    c["change|longer 40%, straight"] = mixture(ORDERED, straight=1.0)
+    c["change|longer 40%, surface"] = mixture(ORDERED, straight=0.0)
     c["change|shorter"] = c["change|longer"] = mixture(ORDERED)  # drawn again with a preference for short or long connections (LENGTH)
     return c
 
@@ -157,8 +162,9 @@ def conditions(mix_ref, mix_csd, mix_net):
 # one random stream per condition
 SEED_INDEX = {name: i for i, name in enumerate([f"calibration|{s}" for s in SPREAD] + ["calibration|random"] + [f"change|{x}" for x in (
     "baseline", "redrawn", "more ordered", "fewer ordered", "smaller displacement", "larger displacement", "chance: more straight", "chance: more surface",
-    "pairs: CSD", "pairs: network", "chance: all straight", "chance: all surface", "shorter", "longer")])}
-LENGTH = {"change|shorter": -0.25, "change|longer": 0.25}  # relative change of the median straight-line distance between the ends
+    "pairs: CSD", "pairs: network", "chance: all straight", "chance: all surface", "shorter", "longer", "longer 40%", "longer 40%, straight", "longer 40%, surface")]
+    + ["swap|0.4 straight", "swap|0.4 surface", "swap|0.8 straight", "swap|0.8 surface"])}
+LENGTH = {"change|shorter": -0.25, "change|longer": 0.25, "change|longer 40%": 0.4, "change|longer 40%, straight": 0.4, "change|longer 40%, surface": 0.4}  # relative change of the median straight-line distance between the ends
 
 
 def with_length(subject, tract, change, rng):
@@ -182,10 +188,13 @@ def run(subjects):
     plan = conditions(*mixes())
     for sid in subjects:
         path = os.path.join(OUT, f"{sid}.json")
-        if os.path.exists(path):
+        rows = json.load(open(path))["rows"] if os.path.exists(path) else {}
+        if not set(plan) - set(rows):
             continue
-        start, subject, rows = time.time(), Subject(sid), {}
+        start, subject = time.time(), Subject(sid)
         for name, parts in plan.items():
+            if name in rows:
+                continue
             rng = np.random.default_rng([cfg.seed, SEED_INDEX[name], int(sid)])
             drawn = [subject.draw(rng, kind, int(round(share * N)), mix, spread) for kind, share, mix, spread in parts]
             if name in LENGTH and len(drawn[0][0]):
@@ -199,7 +208,7 @@ def run(subjects):
 
 def statistics(subjects):
     """Medians over subjects of every condition, and the paired change against the baseline with both nulls (two-sided Wilcoxon, Holm
-    over the 26 tests: 13 contrasts, two nulls). `mm per 0.01`: slope of the calibration between the two conditions around a value."""
+    over the 32 tests: 16 contrasts, two nulls). `mm per 0.01`: slope of the calibration between the two conditions around a value."""
     import pandas as pd
 
     from retinopath import stats as S
@@ -218,6 +227,11 @@ def statistics(subjects):
             if part == "change" and item != "baseline":
                 r = S.paired_test(table(name, null), table("change|baseline", null), n_boot=10_000)
                 tests.append(dict(part="contrast to baseline", item=item, null=null, **r))
+    # the full swap: every unordered connection by surface distance minus every one by straight-line distance
+    for share, high, low in ((0.4, "swap|0.4 surface", "swap|0.4 straight"), (0.6, "change|chance: all surface", "change|chance: all straight"), (0.8, "swap|0.8 surface", "swap|0.8 straight")):
+        for null in ("straight", "geodesic"):
+            swap = S.paired_test(table(high, null), table(low, null), n_boot=10_000)
+            rows.append(dict(part="full swap", item=share, null=null, **{k: swap[k] for k in ("n", "median", "ci_lo", "ci_hi", "p")}))
     tests = pd.DataFrame(tests)
     tests["p_holm"] = S.correct(tests.p, "holm")
     out = pd.concat([pd.DataFrame(rows), tests])

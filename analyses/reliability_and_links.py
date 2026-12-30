@@ -6,8 +6,7 @@ Table S12). From the stored per-subject result files; no new training, inference
 2. Test-retest reliability of the RSI for individual subjects: HCP retest (reference tractogram, 20 subjects) and the two NSD
    diffusion runs (CSD, 8 subjects). ICC(2,1) with a subject bootstrap interval, within-subject SD, 95% limits of agreement.
 3. Across-subject Spearman correlation between the ACC gain and the RSI gain over CSD (P1-P3, both nulls, 12 and 100 training subjects).
-4. Median streamline length and streamline counts per method (12 training subjects).
-5. Signal U-Net and Voxel MLP against CSD in RSI and ACC with 100 training subjects (two-sided Wilcoxon).
+4. Median streamline length and streamline counts per method on P1-P3 and D12 (12 and 100 training subjects).
 Output: analyses/reliability_and_links.csv. Run: python reliability_and_links.py (project .venv)
 """
 import os
@@ -109,19 +108,15 @@ classical, learned = read(R12, "protocols.csv"), read(R12, "learned.csv")
 for method, item in (("msmt_csd", "reference"), ("proximity", "proximity bound")):
     f = h1[h1.method == method]
     add("length and counts", item, protocol="REF", n=len(f), length_mm=f.length_median.median(), n_pairs=f.n_pairs.median(), n_valid=f.n_valid.median())
-for protocol in ("P1", "P2", "P3"):
-    for item, f in (("csd", classical[(classical.protocol == protocol) & (classical.method == "csd")].set_index("sid")),
-                    *((v, learned[(learned.protocol == protocol) & (learned.variant == v)].groupby("sid")[["length_median", "n_pairs", "n_valid"]].mean()) for v in ("path", "voxel"))):
-        add("length and counts", item, protocol=protocol, n_train=12, n=len(f), length_mm=f.length_median.median(), n_pairs=f.n_pairs.median(), n_valid=f.n_valid.median())
-
-# 5. the two signal-input networks with 100 training subjects
-classical, learned = read(R100, "protocols.csv"), read(R100, "learned.csv")
-for protocol in ("P1", "P2", "P3"):
-    base = classical[(classical.protocol == protocol) & (classical.method == "csd")].set_index("sid")
-    for variant in ("signal", "mlp"):
-        net = learned[(learned.protocol == protocol) & (learned.variant == variant)].groupby("sid")[["acc", *NULLS.values()]].agg(all_seeds)
-        for label, null, column in (("RSI", "straight-line", "rsi_ree_all"), ("RSI", "geodesic", "rsi_ree_geodesic_all"), ("ACC", "", "acc")):
-            add("signal-input networks", f"{label} {variant} - csd", null=null, protocol=protocol, n_train=100, **S.paired_test(net[column], base[column].reindex(net.index), n_boot=B))
+runs = [("csd", "", pd.concat([classical, read(R12, "degradation.csv")]).query("method == 'csd'"), ("csd",)),
+        ("net", 12, pd.concat([learned, read(R12, "degradation.csv")]), ("voxel", "path")),
+        ("net", 100, pd.concat([read(R100, "learned.csv"), read(R100, "degradation.csv"), read(F100, "learned.csv").query("variant == 'fodnet'")]), ("signal", "mlp", "fodnet", "voxel", "path"))]
+for _, n_train, scores, variants in runs:
+    for variant in variants:
+        for protocol in ("P1", "P2", "P3", "D12"):
+            f = scores[(scores.protocol == protocol) & (scores.variant == variant)].groupby("sid")[["length_median", "n_pairs", "n_valid"]].mean()
+            if len(f):
+                add("length and counts", variant, protocol=protocol, n_train=n_train, n=len(f), length_mm=f.length_median.median(), n_pairs=f.n_pairs.median(), n_valid=f.n_valid.median())
 
 out = pd.DataFrame(rows)
 out.to_csv(os.path.join(OUT, "reliability_and_links.csv"), index=False)

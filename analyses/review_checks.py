@@ -1,4 +1,4 @@
-"""Further checks of the RSI results (Supplementary Table S9), from the per-subject result files.
+"""Further checks of the RSI results (Supplementary Table S10), from the per-subject result files.
 
 No new training, inference or tracking. Inputs are the result files of the 12-subject run (run/results: protocols.csv,
 learned.csv, degradation.csv, sampling.csv, h1_reference.csv) and of the 100-subject run kept with FOD-Net
