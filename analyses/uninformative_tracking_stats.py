@@ -1,4 +1,4 @@
-"""Statistics of uninformative_tracking.py (Supplementary Tables S17a and S17b, Fig. S7): what the two nulls of the RSI give to
+"""Statistics of uninformative_tracking.py (Supplementary Tables S8a and S8b, Fig. S2): what the two nulls of the RSI give to
 tractograms without directional information, and how far the methods of the paper lie above them.
 
 Reads the per-subject results in TRACKING_OUT and the per-subject scores of the paper in RESULTS_ROOT. Writes uninformative_tracking.csv

@@ -1,20 +1,19 @@
-# Retinotopy as an in-vivo benchmark for visual-cortex tractography
+# An in-vivo retinotopic benchmark for tractography on low-quality diffusion MRI
 
-Code for the paper _Retinotopy as an in-vivo benchmark for visual-cortex tractography: classical and learned fiber
-orientation estimation on degraded diffusion MRI_
+Code for the paper _An in-vivo retinotopic benchmark for tractography on low-quality diffusion MRI_
 
 Short association fibres between visual areas V1, V2 and V3 link cortical points that represent the same location
 of the visual field. This repository turns that organisation into a benchmark for tractography. Each V1–V3
 streamline is scored against the person's own measured 7T retinotopy (HCP pRF maps) with the retinotopic
-specificity index (RSI), which compares its endpoint error with distance-matched surrogates, so that cortical
-proximity alone scores zero. The pRF maps are never used as network input or target.
+specificity index (RSI), which compares its endpoint error with surrogates at the same cortical distance. The
+distance is measured in a straight line and along the surface, and a result counts only when it is significant and large enough with both.
+The pRF maps are never used as network input or target.
 
-With the benchmark we measure how much retinotopic specificity classical CSD loses as the scan is degraded towards
-clinical-grade protocols (fewer directions, larger voxels, more noise), and how much learned fODF enhancement wins
-back. Methods scored with the same seeds and tracker: classical CSD, RUMBA-SD, CSD after MP-PCA denoising or
-interpolation, FOD-Net (Zeng et al. 2022, re-implemented), a signal U-Net, a voxel-wise MLP, and our CSD-correcting
-network FODRefine trained with a voxel loss (`voxel`) or with an added path-consistency loss (`path`), on 12, 35
-and 100 training subjects. External tests use acquired HCP 7T diffusion and the Natural Scenes Dataset.
+The benchmark covers 164 test subjects, 12 simulated low-quality protocols (fewer directions, larger voxels, more
+noise) and two acquired datasets (HCP 7T diffusion and the Natural Scenes Dataset). Methods scored with the same
+seeds and tracker: classical CSD, RUMBA-SD, CSD after MP-PCA denoising or interpolation, FOD-Net (Zeng et al. 2022,
+re-implemented), a signal U-Net, a voxel-wise MLP, and the CSD-correcting network FODRefine trained with a voxel loss
+(`voxel`) or with an added path-consistency loss (`path`), on 12, 35 and 100 training subjects.
 
 The code name is `retinopath`. Background, method and design are in [docs/01-overview.md](docs/01-overview.md).
 
@@ -25,6 +24,7 @@ The code name is `retinopath`. Background, method and design are in [docs/01-ove
 | `config.yaml`       | All paths and settings, each documented in place |
 | `notebooks/`        | The experiment, `00` to `10`, run in order       |
 | `src/retinopath/`   | Library used by the notebooks                    |
+| `analyses/`         | Two-null tests, controls of the index, statistics |
 | `scripts/`          | Setup, data download, running the notebooks      |
 | `docs/`             | Documentation (list below)                       |
 | `data/`, `outputs/` | Created at run time, not tracked                 |
@@ -106,3 +106,8 @@ selection as the other networks (variant `fodnet`, see [docs/06-network.md](docs
 
 The Human Connectome Project and Natural Scenes Dataset data are not redistributed here and must not be committed.
 See [docs/02-data.md](docs/02-data.md) for the terms and the required acknowledgements.
+
+## License
+
+MIT (see [LICENSE](LICENSE)), except the FOD-Net re-implementation (`model.FODNet`). It follows the authors' published code,
+which is licensed under CC BY-NC-SA 4.0, and is available under those terms.

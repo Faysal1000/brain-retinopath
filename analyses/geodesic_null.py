@@ -1,24 +1,15 @@
-"""How the RSI results depend on the distance used to match the surrogates (Tables 3 to 5,
-Supplementary Tables S4, S14, S15 and S17c).
+"""The hypothesis tests with both nulls (Table 3, Supplementary Table S2), the area pairs (S8c) and the alternative keys (S9).
 
-Every RSI-based hypothesis test of notebook 09 is repeated with rsi_ree_geodesic_all (surrogates matched by distance along
-the white surface) next to rsi_ree_all (straight-line distance, the main analysis), at 12, 35 and 100 training subjects,
-from the stored per-subject result files. No new training, inference or tracking. The straight-line rows reproduce
-confirmatory_tests.csv, csd_comparison_tests.csv and degradation_tests.csv (checked at the end of this script).
+Every RSI-based hypothesis test of notebook 09 is repeated with rsi_ree_geodesic_all (surrogates matched by distance along the white
+surface) next to rsi_ree_all (straight-line distance), at 12, 35 and 100 training subjects, from the per-subject result files. The
+straight-line rows reproduce confirmatory_tests.csv, csd_comparison_tests.csv and degradation_tests.csv (checked at the end).
 
-1. H2, H3, the RSI tests of the comparison with CSD, H4a, the H4a control and H4b, under both nulls.
-2. Two-sided contrasts with the geodesic null: every method against CSD on P1-P3 (12 training subjects, BH-FDR over the 30 tests, as in
-   exploratory_tests.csv for the straight-line null), FOD-Net against FODRefine on P1-P3 (100 training subjects, with the medians) and
-   FODRefine-path against CSD on D12. Under both nulls: FODRefine trained on 100 against 12 subjects on P1-P3.
-3. Area pairs: RSI difference to CSD on P1-P3 and D12, under both nulls, pooled over the pairs, at a fixed mix of pairs (mean of the
+1. H2, H3, the RSI tests of the directional comparison with CSD, H4a, the H4a control and H4b, under both nulls.
+2. Area pairs: RSI difference to CSD on P1-P3 and D12, under both nulls, pooled over the pairs, at a fixed mix of pairs (mean of the
    within-pair differences weighted by CSD's share of each pair among its streamlines with valid pRF ends) and within each pair, for
    the reference, FODRefine-path (12, 35, 100 training subjects), FODRefine-voxel and FOD-Net (100). Holm correction over the 18
    within-pair tests on P3 with 100 training subjects (three networks, three pairs, two nulls).
-4. The two parts of the straight-line RSI (deg), FODRefine-path and FOD-Net: the median endpoint error of the streamlines that enter it (both ends valid and
-   a full set of surrogates) and that of their surrogates. The first is not stored, but RSI = 1 - error / surrogate error gives it
-   exactly from rsi_ree_all and ree_null_median_all. The stored ree_median_all covers all streamlines with valid ends and is reported
-   as a separate row.
-5. FODRefine-path against CSD on P3 with the group-average and atlas keys (straight-line null).
+3. FODRefine-path against CSD on P3 with the group-average and atlas keys (straight-line null).
 Output: analyses/geodesic_null.csv. Run: python geodesic_null.py (project .venv)
 """
 import os
@@ -97,53 +88,15 @@ for n_train, folder in RES.items():
             family.append((protocol, "H4b: RSI path not worse than csd (margin 0.05)", S.paired_test(w.path, w.csd, "greater", shift=RSI_MARGIN, n_boot=B)))
         for (protocol, test, result), p_holm in zip(family, S.correct([r["p"] for _, _, r in family], "holm")):
             add("hypothesis tests", null, n_train, protocol, test, dict(result, p_holm=p_holm))
-        if null == "geodesic":
-            w = pool.xs("D12", level="protocol")
-            add("contrasts", null, n_train, "D12", "RSI path - csd", S.paired_test(w.path, w.csd, n_boot=B))
-    # every method against CSD with the geodesic null, on the grid of exploratory_tests.csv
-    if n_train == 12:
-        grid = pd.concat([classical, learned])
-        scores = grid.groupby(["sid", "protocol", "variant"])[NULLS["geodesic"]].agg(all_seeds).unstack("variant")
-        for protocol in CLINICAL:
-            w = scores.xs(protocol, level="protocol")
-            for variant in ("csd+prob", "rumba", "csd_mppca", "csd_interp", "signal", "mlp", "voxel", "path", "onestep", "noanat"):
-                add("all methods", "geodesic", n_train, protocol, f"RSI {variant} - csd", S.paired_test(w[variant], w.csd, n_boot=B))
-    # 4. parts of the RSI, 5. keys (12 and 100 training subjects)
-    columns = {"scored endpoint error (deg)": ("ree_scored_all", CLINICAL, (12, 100)), "surrogate endpoint error (deg)": ("ree_null_median_all", CLINICAL, (12, 100)),
-               "endpoint error, all valid ends (deg)": ("ree_median_all", CLINICAL, (12,)),
-               "RSI, group-average key": ("template_rsi_ree_all", ["P3"], (12, 100)), "RSI, atlas key": ("atlas_rsi_ree_all", ["P3"], (12, 100))}
-    for label, (column, protocols, sizes) in columns.items():
-        wide = pd.concat([csd, nets]).groupby(["sid", "protocol", "variant"])[column].agg(all_seeds).unstack("variant")
-        for protocol in protocols if n_train in sizes else ():
-            w = wide.xs(protocol, level="protocol")
-            add("parts and keys", "straight-line", n_train, protocol, f"{label}: path - csd", S.paired_test(w.path, w.csd, n_boot=B))
+# 3. alternative keys
+for n_train in (12, 100):
+    pooled = pd.concat([read(RES[n_train], "protocols.csv"), read(RES[n_train], "learned.csv")])
+    pooled = pooled[(pooled.protocol == "P3") & pooled.variant.isin(["csd", "path"])]
+    for label, column in (("RSI, group-average key", "template_rsi_ree_all"), ("RSI, atlas key", "atlas_rsi_ree_all")):
+        w = pooled.groupby(["sid", "variant"])[column].agg(all_seeds).unstack("variant")
+        add("parts and keys", "straight-line", n_train, "P3", f"{label}: path - csd", S.paired_test(w.path, w.csd, n_boot=B))
 
-# 2. and 4. for FOD-Net (100 training subjects)
-fod = read(F100, "learned.csv")
-base = read(RES[100], "protocols.csv")
-base = base[(base.method == "csd") & base.protocol.isin(CLINICAL)]
-for label, null, column, protocols, others in (("RSI", "geodesic", "rsi_ree_geodesic_all", CLINICAL, ("path", "voxel")),
-                                               ("scored endpoint error (deg)", "straight-line", "ree_scored_all", ["P3"], ("csd", "path", "voxel")),
-                                               ("surrogate endpoint error (deg)", "straight-line", "ree_null_median_all", ["P3"], ("csd", "path", "voxel"))):
-    wide = pd.concat([base, fod[fod.variant.isin(["fodnet", "path", "voxel"]) & fod.protocol.isin(CLINICAL)]]).groupby(["sid", "protocol", "variant"])[column].agg(all_seeds).unstack("variant")
-    for protocol in protocols:
-        w = wide.xs(protocol, level="protocol")
-        for other in others:
-            add("FOD-Net", null, 100, protocol, f"{label} fodnet - {other}", S.paired_test(w.fodnet, w[other], n_boot=B))
-    if (label, null) == ("RSI", "geodesic"):
-        for protocol in CLINICAL:
-            for variant in ("csd", "fodnet", "voxel", "path"):
-                rows.append(dict(part="medians", null=null, n_train=100, protocol=protocol, test=f"RSI {variant}", median=wide.xs(protocol, level="protocol")[variant].median()))
-
-# 2. more training subjects
-nets = {n: read(RES[n], "learned.csv") for n in (12, 100)}
-for variant in ("path", "voxel"):
-    for null, metric in NULLS.items():
-        for protocol in CLINICAL:
-            many, few = (nets[n][(nets[n].variant == variant) & (nets[n].protocol == protocol)].groupby("sid")[metric].agg(all_seeds) for n in (100, 12))
-            add("training size", null, 100, protocol, f"RSI {variant}, 100 - 12 training subjects", S.paired_test(many, few.reindex(many.index), n_boot=B))
-
-# 3. area pairs
+# 2. area pairs
 COUNTS, STEM = [f"n_{pair}" for pair in PAIRS], {"straight-line": "rsi_ree_", "geodesic": "rsi_ree_geodesic_"}
 
 
@@ -182,10 +135,6 @@ out = pd.DataFrame(rows)
 family = out.index[(out.part == "area pairs") & (out.protocol == "P3") & (out.n_train == 100) & out.test.str.contains(r" - csd, V\d")]
 assert len(family) == 18
 out.loc[family, "p_holm"] = S.correct(out.loc[family, "p"], "holm")
-grid = out.index[out.part == "all methods"]
-assert len(grid) == 30
-out.loc[grid, "p_fdr"] = S.correct(out.loc[grid, "p"], "fdr_bh")
-
 # Holm correction within the families of notebook 09, with the RSI tests under the given null in place of the straight-line
 # ones; the tests that do not use the RSI null (H1 on eccentricity and polar angle, ACC, path error) stay as published
 names = {"confirmatory_tests.csv": {"recovery of ACC > recovery of RSI, voxel-only network": ("H2: recovery of ACC > recovery of RSI, voxel", "P1-P3"),

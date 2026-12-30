@@ -1,5 +1,5 @@
 """Reliability of the RSI, H1 against the proximity bound, and the link between voxel-wise and retinotopic gains (Supplementary
-Table S16). From the stored per-subject result files; no new training, inference or tracking.
+Table S12). From the stored per-subject result files; no new training, inference or tracking.
 
 1. H1 against each subject's own proximity-only bound instead of 0 (paired one-sided Wilcoxon, Holm over the six tests), and the
    same for the pooled RSI with both nulls.

@@ -1,4 +1,4 @@
-"""Further checks of the RSI results (Supplementary Table S13), from the per-subject result files.
+"""Further checks of the RSI results (Supplementary Table S9), from the per-subject result files.
 
 No new training, inference or tracking. Inputs are the result files of the 12-subject run (run/results: protocols.csv,
 learned.csv, degradation.csv, sampling.csv, h1_reference.csv) and of the 100-subject run kept with FOD-Net
@@ -6,8 +6,7 @@ learned.csv, degradation.csv, sampling.csv, h1_reference.csv) and of the 100-sub
 
 1. H4a on the sweep protocols only (12-subject run). The H4a test of notebook 09 (per subject, Spearman correlation
    across protocols between the other-subject severity and the gain of FODRefine over CSD, > 0 over subjects, and
-   > the same correlation of the retrack control) repeated on the nine one-factor sweeps and on the eight sweeps never
-   used in training (D32 left out). One-sided Wilcoxon, bootstrap CI of the median.
+   > the same correlation of the retrack control) repeated on the nine one-factor sweeps. One-sided Wilcoxon, bootstrap CI of the median.
 2. Sampling threshold 0.1 vs 0.7 (12-subject run, P1-P3): median paired RSI differences FODRefine-path - FODRefine-voxel,
    FODRefine-path - CSD and FODRefine-voxel - CSD at both thresholds (two-sided Wilcoxon), to see whether the
    ordering of the three methods changes with the threshold.
@@ -15,10 +14,6 @@ learned.csv, degradation.csv, sampling.csv, h1_reference.csv) and of the 100-sub
    area reached by at least one end of a V1-V2, V2-V3 or V1-V3 streamline), for CSD, FODRefine-path, FODRefine-voxel
    (seeds averaged) and, at 100 training subjects, FOD-Net; paired differences against CSD (two-sided Wilcoxon); the
    reference tractography (MSMT-CSD, full scan) for comparison.
-4. Geodesic null: the same contrasts with rsi_ree_geodesic_all (surrogates matched by distance along the white surface
-   instead of straight-line distance): FODRefine-path / -voxel minus CSD on P1-P3 at 12, 35 and 100 training subjects,
-   FOD-Net minus CSD at 100, and on all 12 protocols of the 12-subject run FODRefine-path minus CSD, the CSD loss (reference
-   minus CSD) and the retrack control minus CSD.
 Output: analyses/review_checks.csv. Run: python review_checks.py (project .venv)
 """
 import os
@@ -74,7 +69,7 @@ def correlation(frame, gain):
                       for sid, f in frame[["severity", gain]].dropna().groupby(level="sid")}, dtype=float)
 
 
-subsets = {"9 sweeps": SWEEPS, "8 sweeps not in training": [p for p in SWEEPS if p != "D32"]}
+subsets = {"9 sweeps": SWEEPS}
 for name, protocols in subsets.items():
     frame = pool[pool.index.get_level_values("protocol").isin(protocols)]
     control = correlation(frame, "gain_control")
@@ -119,39 +114,6 @@ for label, table, variants in (
     for variant in variants:
         add(f"vertex coverage, {label}", "P3", f"median coverage, {variant}", S.paired_test(table[variant], n_boot=B))
         add(f"vertex coverage, {label}", "P3", f"coverage {variant} - csd", S.paired_test(table[variant], table["csd"], n_boot=B))
-
-# 4. Geodesic null
-R35 = os.path.join(ROOT, "outputs_train35", "results")
-G = "rsi_ree_geodesic_all"
-
-
-def net_vs_csd(classical_csv, learned_csv, variants, metric, protocols):
-    cl = pd.read_csv(classical_csv)
-    le = pd.read_csv(learned_csv)
-    le["variant"] = variant_of(le.method)
-    for protocol in protocols:
-        csd = cl[(cl.protocol == protocol) & (cl.method == "csd")].set_index("sid")[metric]
-        for variant in variants:
-            x = le[(le.protocol == protocol) & (le.variant == variant)].groupby("sid")[metric].agg(all_seeds)
-            if len(x):
-                yield protocol, variant, S.paired_test(x, csd.reindex(x.index), n_boot=B)
-
-
-for label, cl, le, variants in (("12 training subjects", os.path.join(R12, "protocols.csv"), os.path.join(R12, "learned.csv"), ["path", "voxel"]),
-                                ("35 training subjects", os.path.join(R35, "protocols.csv"), os.path.join(R35, "learned.csv"), ["path", "voxel"]),
-                                ("100 training subjects", os.path.join(R100, "protocols.csv"), os.path.join(F100, "learned.csv"), ["path", "voxel", "fodnet"])):
-    for protocol, variant, test in net_vs_csd(cl, le, variants, G, CLINICAL):
-        add(f"geodesic null, {label}", protocol, f"RSI {variant} - csd", test)
-deg = pd.concat([classical[classical.method == "csd"], learned, pd.read_csv(os.path.join(R12, "degradation.csv"))])
-deg["variant"] = variant_of(deg.method)
-gwide = deg[deg.variant.isin(["csd", "csd+retrack", "path", "voxel"])].groupby(["sid", "protocol", "variant"])[G].agg(all_seeds).unstack("variant")
-ref_geo = reference[reference.method == "msmt_csd"].set_index("sid")[G]
-for protocol in CLINICAL + SWEEPS:
-    w = gwide.xs(protocol, level="protocol")
-    add("geodesic null, retrack control", protocol, "RSI csd+retrack - csd", S.paired_test(w["csd+retrack"], w["csd"], n_boot=B))
-    add("geodesic null, loss of CSD", protocol, "RSI loss reference - csd", S.paired_test(ref_geo.reindex(w.index), w["csd"], n_boot=B))
-    if protocol not in CLINICAL:
-        add("geodesic null, 12 training subjects", protocol, "RSI path - csd", S.paired_test(w["path"], w["csd"], n_boot=B))
 
 out = pd.DataFrame(rows)
 out.to_csv(os.path.join(OUT, "review_checks.csv"), index=False)

@@ -1,4 +1,4 @@
-"""Agreement of the batched MSMT-CSD solver with DIPY's voxel-wise solver (Appendix B of the paper).
+"""Agreement of the batched MSMT-CSD solver with DIPY's voxel-wise solver (Supplementary Section 7).
 
 Random white-matter voxels (white-matter fraction > 0.5) of the full HCP scan of a few subjects outside the test list are fitted with
 both solvers (retinopath.recon.fit_msmt, same model and responses). Per subject: median, 1st percentile and minimum of the angular
