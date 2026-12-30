@@ -417,8 +417,8 @@ With 35 training subjects (one seed each) the RSI of the two networks no longer 
 -0.009, p 0.91; P3 +0.010, p 0.79), and the voxel network is no longer clearly below classical CSD
 (P2 -0.013, p 0.57; P3 -0.013, p 0.34). On P3 the median RSI of the path network is below
 classical CSD (-0.092, p 0.13). ACC rises with the number of training subjects for both networks, and the path
-error stays lower for the path network than for the voxel network and classical CSD. This is why the confirmatory
-analysis trains on 12 subjects and the experiment is repeated with 35 and 100 (`training_size_runs` in `config.yaml`).
+error stays lower for the path network than for the voxel network and classical CSD. This is why the experiment
+is run with 12 training subjects and repeated with 35 and 100 (`training_size_runs` in `config.yaml`).
 
 ## Lobe width
 

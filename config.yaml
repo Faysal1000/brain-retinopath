@@ -89,7 +89,7 @@ protocols:
   N15: {shells: {1000: 32}, voxel: 2.0, snr: 15}
   N10: {shells: {1000: 32}, voxel: 2.0, snr: 10}
   N7:  {shells: {1000: 32}, voxel: 2.0, snr: 7}
-clinical_protocols: [P1, P2, P3]     # confirmatory tests; all learned variants run here. Must be a subset of run_protocols.
+clinical_protocols: [P1, P2, P3]     # tests of H1 to H3; all learned variants run here. Must be a subset of run_protocols.
 extra_protocols:                     # protocols used only for training (merged into `protocols` at load)
   T7: {shells: {1000: 64, 2000: 64}, voxel: 1.25}       # similar to the HCP 7T scan
 n_b0: 3                     # b=0 volumes kept per simulated protocol (at most 18). Cached.

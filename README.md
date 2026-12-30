@@ -102,6 +102,11 @@ output matches the authors' code to 1e-15. It is trained on our data with the sa
 selection as the other networks (variant `fodnet`, see [docs/06-network.md](docs/06-network.md)). Cite Zeng et al.
 (2022) when you use it.
 
+## Trained networks
+
+The weights of all 25 trained networks, with a loader and a model card, are on Hugging Face:
+https://huggingface.co/Faysal1000/brain-retinopath
+
 ## Data terms
 
 The Human Connectome Project and Natural Scenes Dataset data are not redistributed here and must not be committed.

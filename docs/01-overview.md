@@ -46,8 +46,8 @@ or does not.
 | H4a | The RSI a network gains over classical CSD grows with the RSI classical CSD loses on the protocol (`path` and `voxel` separately), more than for classical CSD tracked a second time |
 | H4b | On every protocol, the `path` network is not worse than classical CSD on RSI |
 
-H1 to H3 form the confirmatory family. H3 is decided by two networks that differ only in the loss (`path` vs
-`voxel`). A second pre-specified family compares the networks with classical CSD on each clinical-grade protocol:
+H1 to H3 form one family of tests. H3 is decided by two networks that differ only in the loss (`path` vs
+`voxel`). A second family compares the networks with classical CSD on each clinical-grade protocol:
 RSI of `voxel` lower than classical CSD, RSI of `path` not worse than classical CSD, ACC of `path` higher than
 classical CSD, and path error of `path` lower than classical CSD and than `voxel`
 ([07-scoring.md](07-scoring.md#comparison-with-classical-csd-csd_comparison_testscsv-holm-within-this-family)).

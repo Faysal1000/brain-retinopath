@@ -5,7 +5,7 @@
    plus outputs_train100/results/protocols.csv and h1_reference.csv. Paired two-sided Wilcoxon signed-rank tests over
    test subjects (stats.paired_test, bootstrap CI of the median, B = 10,000) of FOD-Net against CSD, FODRefine-path and
    FODRefine-voxel (both averaged over their three seeds within subject) for RSI, ACC and path error on P1-P3.
-   Holm correction over these 27 tests (exploratory family). External: FOD-Net - CSD and
+   Holm correction over these 27 tests (one family). External: FOD-Net - CSD and
    FOD-Net - FODRefine-path on acquired HCP 7T diffusion (40) and NSD (8), descriptive.
    Recovery on P3: ratio of the median paired RSI gain over CSD to the median own-subject loss, percentile bootstrap
    over subjects (B = 10,000, seed 2026), as in seed_and_ratio_stats.py. Recovery of ACC and of RSI per subject as in

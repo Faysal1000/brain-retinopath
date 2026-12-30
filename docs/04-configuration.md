@@ -60,8 +60,8 @@ message when the file does not match `n_test`, `n_train` or `n_val`.
 
 ## Training size
 
-The experiment is run with 12 training subjects (the confirmatory analysis: a paired set of this size is what one
-site can collect) and repeated with 35, 100 and optionally 200. Each further size is one more run with its own output folder: set
+The experiment is run with 12 training subjects (a paired set of this size is what one site can
+collect) and repeated with 35, 100 and optionally 200. Each further size is one more run with its own output folder: set
 `n_train` and `paths.out` (`n_train: 35`, `out: outputs_train35`; then `n_train: 100`, `out: outputs_train100`; likewise for 200)
 and run `run_all.sh full`. These runs need only the two main networks (`variants: [path, voxel]`); the ablations
 belong to the 12-subject run. The runs share `data/` (crops, reference and classical fODFs, their tractograms and
@@ -78,7 +78,7 @@ P3: {shells: {1000: 20}, voxel: 2.5, snr: 15} # snr adds Rician noise at this b=
 ```
 
 `all` keeps every direction of a shell (90 in HCP 3T). Voxel size must be at least 1.25 mm. `REF` is the full
-acquisition. `clinical_protocols` are the ones used for the confirmatory tests; every network variant runs on them.
+acquisition. `clinical_protocols` are the ones used for the tests of H1 to H3; every network variant runs on them.
 `sweep_protocols` add the one-factor sweeps for the `path` and `voxel` networks. N30, N15, N10 and N7 are the P2
 acquisition with Rician noise added at b=0 SNR 30, 15, 10 and 7. `extra_protocols` are used for training only.
 

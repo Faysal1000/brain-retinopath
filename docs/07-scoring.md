@@ -178,11 +178,11 @@ before any test.
   bootstrap interval of the median (`stats.n_boot` resamples, 1,000 in dev). `shift` is added to the
   differences for the test only, which turns it into a non-inferiority test; the median, the pseudo-median and
   the interval describe the differences themselves.
-- `correct`: Holm for the confirmatory family, Benjamini–Hochberg FDR for the exploratory grid.
+- `correct`: Holm for the hypothesis tests, Benjamini–Hochberg FDR for the grid of all methods and protocols.
 - `mixed_model`: linear mixed model `rsi ~ C(method, Treatment('csd')) + C(protocol)` with a random intercept per
   subject, method effects relative to classical CSD.
 
-### Confirmatory family (`confirmatory_tests.csv`, Holm, `significant` at `stats.alpha` 0.05)
+### Hypotheses H1 to H3 (`confirmatory_tests.csv`, Holm, `significant` at `stats.alpha` 0.05)
 
 Six H1 tests, one H2 test and two H3 tests per clinical-grade protocol (13 with P1, P2, P3), Holm-corrected
 together.
@@ -228,7 +228,7 @@ experiment is repeated with 35, 100 and optionally 200 training subjects, on the
 ([04-configuration.md](04-configuration.md#training-size)). Notebook 09 stacks the H3 tests and the comparison
 with classical CSD of every size into one table, with the column `n_train` and the Holm correction made within
 each size and family. These rows describe how the effects change with the amount of training data; they are not
-part of the confirmatory family. Drawn as Figure 8.
+part of the H1 to H3 family. Drawn as Figure 8.
 
 ### Degradation (`degradation_tests.csv`, Holm within this family)
 
@@ -255,7 +255,7 @@ control's correlations with both severities. Drawn as Figure 9.
 
 - **Pairwise comparisons** (`pairwise_tests.csv`, FDR). RSI of every pair of methods on each clinical-grade protocol,
   two-sided, networks averaged over seeds; FDR over all pairs of all protocols. Drawn as supplementary figure S4.
-- **Exploratory grid** (`exploratory_tests.csv`, FDR). Every method on every protocol against classical CSD on the
+- **All methods and protocols** (`exploratory_tests.csv`, FDR). Every method on every protocol against classical CSD on the
   same protocol, two-sided; networks are one method per variant (seeds averaged).
 - **Mixed model** (`mixed_model.csv`). On the clinical-grade protocols and the methods that were run on all of
   them, so the design is balanced.
@@ -266,4 +266,4 @@ control's correlations with both severities. Drawn as Figure 9.
   protocol, networks averaged over seeds: RSI at the sampling threshold of 0.1 and lobe width, each as `path` −
   `voxel`, `path` − CSD and `voxel` − CSD, paired and two-sided.
 - **External data** (`external_tests.csv`, descriptive). On HCP 7T and NSD: `path` − `voxel` and `path` − CSD,
-  paired. With 8 NSD subjects these are reported with their intervals and are not part of the confirmatory family.
+  paired. With 8 NSD subjects these are reported with their intervals and are not part of the H1 to H3 family.
