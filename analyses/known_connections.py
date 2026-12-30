@@ -206,6 +206,15 @@ def run(subjects):
         print(sid, f"{time.time() - start:.0f}s", flush=True)
 
 
+def signed_rank_p(values):
+    """Two-sided Wilcoxon signed-rank p of every row (normal approximation)."""
+    from scipy.stats import norm, rankdata
+
+    n = values.shape[1]
+    total = (rankdata(np.abs(values), axis=1) * (values > 0)).sum(1)
+    return 2 * norm.sf(np.abs(total - n * (n + 1) / 4) / np.sqrt(n * (n + 1) * (2 * n + 1) / 24))
+
+
 def statistics(subjects):
     """Medians over subjects of every condition, and the paired change against the baseline with both nulls (two-sided Wilcoxon, Holm
     over the 32 tests: 16 contrasts, two nulls). `mm per 0.01`: slope of the calibration between the two conditions around a value."""
@@ -232,6 +241,22 @@ def statistics(subjects):
         for null in ("straight", "geodesic"):
             swap = S.paired_test(table(high, null), table(low, null), n_boot=10_000)
             rows.append(dict(part="full swap", item=share, null=null, **{k: swap[k] for k in ("n", "median", "ci_lo", "ci_hi", "p")}))
+    # how often the decision rule is met, and how often the straight-line null alone is significant, in bootstrap samples of the subjects
+    swaps = {f"complete switch, {share}": (high, low) for share, high, low in ((0.4, "swap|0.4 surface", "swap|0.4 straight"), (0.6, "change|chance: all surface", "change|chance: all straight"), (0.8, "swap|0.8 surface", "swap|0.8 straight"))}
+    pairs = {**{name.split("|")[1]: (name, "change|baseline") for name in names if name.startswith("change|") and name != "change|baseline"}, **swaps}
+    generator = np.random.default_rng(cfg.seed)
+    for item, (first, second) in pairs.items():
+        change = np.stack([(table(first, null) - table(second, null)).to_numpy() for null in ("straight", "geodesic")])
+        change = change[:, np.isfinite(change).all(0)]
+        sample = generator.integers(change.shape[1], size=(2000, change.shape[1]))
+        line, surface = change[0][sample], change[1][sample]
+        middle = np.median(line, 1), np.median(surface, 1)
+        met = (signed_rank_p(line) < 0.05) & (signed_rank_p(surface) < 0.05) & (np.sign(middle[0]) == np.sign(middle[1])) & (np.minimum(*np.abs(middle)) >= 0.02)
+        rows.append(dict(part="rule", item=item, n=change.shape[1], rule_met=met.mean(), straight_line_alone=(signed_rank_p(line) < 0.05).mean()))
+    # largest shift within each area pair without a change in the order of the connections
+    for item in ("chance: all straight", "chance: all surface", "longer 40%"):
+        for null in ("straight", "geodesic"):
+            rows.append(dict(part="within pairs", item=item, null=null, **{p: (table(f"change|{item}", f"{null}_{p}") - table("change|baseline", f"{null}_{p}")).median() for p in ("V1-V2", "V2-V3", "V1-V3")}))
     tests = pd.DataFrame(tests)
     tests["p_holm"] = S.correct(tests.p, "holm")
     out = pd.concat([pd.DataFrame(rows), tests])
