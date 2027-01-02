@@ -1,52 +1,64 @@
-# Supplementary analyses
+# Analyses
 
-Scripts for the two-null benchmark tables and the controls of the index. Most of them read only the per-subject result tables written by
-notebooks 06, 07 and 09. `known_connections.py` and `uninformative_tracking.py` run in every test subject; they need six small files per
-subject (surfaces, segmentation, brain mask) but no diffusion data.
+These scripts compute the numbers in the paper's tables and figures. Run them from the repository root with `python analyses/<script>`.
 
-| Script | Output | Used in |
+Results are written to `outputs/analyses/`. The results of the paper and the scores of each person are on
+[Hugging Face](https://huggingface.co/Faysal1000/brain-retinopath/tree/main/scores).
+
+## Main runs
+
+Input: the scores of the main runs.
+
+| Script | Result | Used in |
 |---|---|---|
-| `two_null_tests.py` | `two_null_tests.csv` | Tables 4 and 5, Figs. 4 and 6, Fig. 9c, S3, S4, S6, S11b: every method against CSD, loss of CSD, noise, training size, FOD-Net, acquired scans and the established contrasts at a fixed mix of area pairs, Holm-corrected over both nulls |
-| `geodesic_null.py` | `geodesic_null.csv` | Table 3, S2, S8c, S10: hypothesis tests with both nulls, area pairs, alternative keys |
-| `known_connections.py` | per-subject results in `KNOWN_OUT`, `known_connections.csv` | Fig. 3c, S7: synthetic connections with known ends |
-| `uninformative_tracking.py` | per-subject results in `TRACKING_OUT` | tracking without directional information, both nulls |
-| `uninformative_tracking_stats.py` | `uninformative_tracking.csv` | S8a, S8b, Fig. S2: group statistics of the above |
-| `fodnet_and_robustness.py` | `fodnet_tests.csv`, `fodnet_recovery.csv`, `h2_threshold.csv`, `scored_share.csv`, `scored_share_tests.csv` | S6, S10: FOD-Net, minimum loss in H2, share of streamlines with valid ends |
-| `review_checks.py` | `review_checks.csv` | S10: H4a on the sweep protocols, sampling threshold 0.1, vertex coverage |
-| `seed_and_ratio_stats.py` | `ratio_ci.csv`, `seed_tests.csv` | S9: recovery ratio, per-seed tests |
-| `reliability_and_links.py` | `reliability_and_links.csv` | S12: reference against the proximity-only control, test-retest reliability, ACC gain against RSI gain, streamline lengths |
-| `solver_agreement.py` | `solver_agreement.csv` | Supplementary Section 7: agreement of the batched MSMT-CSD solver with DIPY's |
+| `two_null_tests.py` | `two_null_tests.csv` | Table 4, Figs. 5 and 6, Tables S2, S3, S5, S14 |
+| `geodesic_null.py` | `geodesic_null.csv` | Table 3, Tables S1, S7, S13 |
+| `fodnet_and_robustness.py` | `fodnet_acquired.csv`, `fodnet_recovery.csv`, `h2_threshold.csv`, `scored_share.csv` | Tables S5, S13, Section 5.10 |
+| `vertex_coverage.py` | `vertex_coverage.csv` | Table S13 |
+| `seed_and_ratio_stats.py` | `ratio_ci.csv`, `seed_tests.csv` | Tables S5, S12 |
+| `reliability_and_links.py` | `reliability_and_links.csv` | Table S15 |
 
-Run `fodnet_and_robustness.py` before `two_null_tests.py`, which reads the path-error tests of FOD-Net from `fodnet_tests.csv`.
-
-Set `RESULTS_ROOT` to a folder that holds the `outputs` folders of the runs under these names:
-
-```
-RESULTS_ROOT/run/results/                 12 training subjects (review_checks.py also needs degradation.csv and sampling.csv; geodesic_null.py needs degradation.csv in all three run folders; reliability_and_links.py needs retest_rsi.csv and external_nsd_run2.csv in outputs_train100/results)
-RESULTS_ROOT/outputs_train35/results/     35 training subjects
-RESULTS_ROOT/outputs_train100/results/    100 training subjects
-RESULTS_ROOT/fodnet_train100/results/     100 training subjects, result files that include the fodnet variant
-```
+Download the scores, or copy `outputs/results/` of your own runs to folders with the same names (`train12`, `train35`,
+`train100` and `train100_fodnet`).
 
 ```bash
-RESULTS_ROOT=/path/to/results python analyses/fodnet_and_robustness.py
+hf download Faysal1000/brain-retinopath --include "scores/*" --local-dir outputs
+gunzip -r outputs/scores/main_run
 ```
 
-Tracking without directional information (a few minutes per subject; the shards can run in parallel):
+`RESULTS_ROOT` sets another folder. Scores of single NSD subjects are not shared, because the terms do not allow it. The
+scripts then leave out NSD.
 
-```bash
-export TRACKING_OUT=/path/to/output
-python analyses/uninformative_tracking.py download
-python analyses/uninformative_tracking.py run 0 1        # shard 0 of 1
-RESULTS_ROOT=/path/to/results python analyses/uninformative_tracking_stats.py
-```
+## Controls of the index
 
-Synthetic connections (about 10 s per subject; after the download step above):
+Input: the prepared scans of the main code (notebook 02) and the scores of the main runs.
 
-```bash
-export KNOWN_OUT=/path/to/output RESULTS_ROOT=/path/to/results
-python analyses/known_connections.py run 0 1
-python analyses/known_connections.py stats
-```
+| Script | Result | Used in |
+|---|---|---|
+| `known_connections.py run`, then `stats` | `known_connections.csv` | Fig. 3, Table S6 |
+| `uninformative_tracking.py run`, then `stats` | `uninformative_tracking.csv` | Table S7 |
+| `joint_null_check.py` | `joint_null_check.csv` | Table S6 |
+| `joint_null_controls.py` | `joint_null_controls.csv` | Table S9 |
 
-Outputs are written next to the scripts (or to `ANALYSES_OUT`). Bootstrap: B = 10,000, seed 2026.
+## Separate tracking run
+
+Input: the prepared scans and the trained networks in `outputs_train12`, `outputs_train35` and `outputs_train100`. Run the
+scripts in this order.
+
+| Script | Result | Used in |
+|---|---|---|
+| `separate_run.py <run>` | Tractograms of CSD of several orders and of the networks | |
+| `score_strong_csd.py` | Scores of each person | |
+| `strong_csd_tests.py` | `strong_csd_tests.csv`, `strong_csd_levels.csv` | Figs. 6, 7 and 10, Table 4, Tables S8, S9 |
+| `equal_geometry.py`, `matched_length.py` | Comparisons in each person | Fig. S3 |
+| `equal_geometry_stats.py` | `equal_geometry.csv`, `equal_geometry_finer_groups.csv` | Table 5, Fig. 7, Tables S6, S10, S13 |
+| `score_extra_runs.py <run>`, then `stats` | `extra_runs.csv` | Table 5, Figs. 7 and 12, Tables S11, S13, S14 |
+| `own_map.py 3t`, `7t`, then `stats` | `own_map.csv` | Fig. 9, Tables S11, S13 |
+| `csd_settings.py` | `csd_settings.csv` | Table S11 |
+| `visual_field_pairs.py` | `visual_field_pairs.npz` | Fig. 4 |
+| `distance_bins.py` | `distance_bins.csv` | Fig. S2 |
+| `noise_7t.py` | `noise_7t.csv` | Section 5.9 |
+| `solver_agreement.py SID ...` | `solver_agreement.csv` | Supplementary Section 8 |
+
+`separate_run.py` and `score_extra_runs.py` list their runs at the top. `common.py` holds the paths and the functions that
+several scripts share.

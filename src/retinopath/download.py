@@ -1,4 +1,4 @@
-"""Resumable downloads: HCP (S3, needs keys in .env), HCP 7T retinotopy results (OSF, open), NSD (S3, open)."""
+"""Resumable downloads: HCP (S3, keys in .env), HCP 7T retinotopy (OSF, open), NSD (S3, open)."""
 
 import os, shutil, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -13,8 +13,7 @@ from .core import save_json, load_json
 
 HCP_BUCKET = "hcp-openaccess"
 OSF_FILES = {"prfresults.mat": "https://osf.io/download/yus6t/", "atlas.mat": "https://osf.io/download/523df/"}
-# one connection gives only 1-2 MB/s, so files are fetched as many byte ranges at once; a connection without data
-# for 30 s is retried
+# one connection gives only 1-2 MB/s, so files are fetched as many byte ranges at once
 PART_BYTES, PARTS_AT_ONCE = 8 << 20, 16
 S3_CONFIG = dict(
     retries={"max_attempts": 10, "mode": "standard"}, connect_timeout=15, read_timeout=30, max_pool_connections=4096
@@ -28,7 +27,6 @@ RETRY = (requests.ConnectionError, requests.Timeout, requests.exceptions.Chunked
 
 
 def read_env(path):
-    """KEY=value lines of a .env file as a dict; quotes stripped, # comment lines skipped."""
     env = {}
     for line in open(path):
         if "=" in line and not line.strip().startswith("#"):
@@ -59,14 +57,13 @@ def anon_client(region="us-east-2"):
 
 
 def s3_get(s3, bucket, key, dest, progress=None):
-    """Download one object unless a file of the same size is already there. Returns (key, size, etag).
-    progress: called with each number of bytes received (a shared progress bar)."""
+    """Download one object unless a file of the same size exists; returns (key, size, etag)."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     head = s3.head_object(Bucket=bucket, Key=key)
     size, etag = head["ContentLength"], head["ETag"].strip('"')
     if not (dest.exists() and dest.stat().st_size == size):
-        # temporary name unique to this thread: two downloads of the same file must not share it
+        # unique per thread: two downloads of the same file must not share it
         partial = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.part")
         s3.download_file(bucket, key, str(partial), Callback=progress, Config=S3_TRANSFER)
         partial.replace(dest)
@@ -74,9 +71,7 @@ def s3_get(s3, bucket, key, dest, progress=None):
 
 
 def s3_get_many(items, connections, progress=None, on_done=None):
-    """Download items (s3, bucket, key, dest, size, etag) as PART_BYTES ranges through one pool of `connections`.
-    Each file goes to <dest>.<pid>.<call id>.part and is renamed when complete; failed parts are retried 10 times.
-    progress(bytes), on_done((key, size, etag)). Returns (key, size, etag) rows in the order of `items`."""
+    """Download (s3, bucket, key, dest, size, etag) items as parallel byte ranges; returns (key, size, etag) rows."""
     from concurrent.futures import ThreadPoolExecutor, FIRST_EXCEPTION, wait
 
     stop, lock = threading.Event(), threading.Lock()
@@ -133,7 +128,7 @@ def s3_get_many(items, connections, progress=None, on_done=None):
         with lock:
             parts_left[index] -= 1
             last = parts_left[index] == 0
-        if last and not stop.is_set():  # a stopped call leaves its file unfinished
+        if last and not stop.is_set():
             partials[index].replace(Path(dest))
             on_done and on_done((key, size, etag))
 
@@ -143,14 +138,14 @@ def s3_get_many(items, connections, progress=None, on_done=None):
         done, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for future in done:
             future.result()
-    finally:  # Ctrl-C or a failed part: stop every connection at once
+    finally:
         stop.set()
         executor.shutdown(wait=True, cancel_futures=True)
     return [(key, size, etag) for _, _, key, _, size, etag in items]
 
 
 def remove_stale_parts(root):
-    """Delete the .part files of s3_get and s3_get_many left by stopped runs (<file>.<pid>.<id>.part, the process gone)."""
+    """Delete .part files left by stopped runs whose process is gone."""
     for path in Path(root).rglob("*.part"):
         pid = path.name.rsplit(".", 3)[-3] if path.name.count(".") >= 3 else ""
         if pid.isdigit() and not _running(int(pid)):
@@ -168,7 +163,7 @@ def _running(pid):
 
 
 def s3_dirs(s3, bucket, prefix):
-    """Names of the immediate sub-folders under `prefix` (all pages of the listing)."""
+    """Names of the immediate sub-folders under `prefix`."""
     names, token = [], None
     while True:
         request = dict(Bucket=bucket, Prefix=prefix, Delimiter="/")
@@ -182,7 +177,7 @@ def s3_dirs(s3, bucket, prefix):
 
 
 def s3_exists(s3, bucket, key):
-    """False only when the object is missing; wrong keys or a network error raise."""
+    """False only for a missing object; wrong keys or network errors raise."""
     try:
         s3.head_object(Bucket=bucket, Key=key)
         return True
@@ -193,7 +188,7 @@ def s3_exists(s3, bucket, key):
 
 
 def s3_size(s3, bucket, key, dest):
-    """(bytes of the object, bytes still to download, etag): 0 to download when a file of the same size is on disk."""
+    """(object bytes, bytes still to download, etag)."""
     header = s3.head_object(Bucket=bucket, Key=key)
     size = header["ContentLength"]
     dest = Path(dest)
@@ -201,8 +196,7 @@ def s3_size(s3, bucket, key, dest):
 
 
 def _retry(function, what, tries=8):
-    """function() retried after a time-out, a dropped connection or a server-side error (HTTP 5xx, 429), waiting 10 s,
-    20 s, ... up to 5 min between tries. Other HTTP errors (404, 403) are raised at once."""
+    """Call function(), retrying time-outs, dropped connections, HTTP 429 and 5xx with growing waits."""
     for attempt in range(tries):
         try:
             return function()
@@ -234,11 +228,11 @@ def _size(url, timeout):
 
 
 def _fetch(url, path, first, last, timeout, progress):
-    """Bytes a..b (inclusive; b None = to the end) of `url` appended to file `f`, continuing what `f` already holds."""
+    """Append bytes first..last (inclusive; None = to the end) of `url` to `path`, continuing what it holds."""
     present = path.stat().st_size if path.exists() else 0
     if last is not None and present == last - first + 1:
         return
-    if last is not None and present > last - first + 1:  # left by an older, broken run
+    if last is not None and present > last - first + 1:
         progress(-present)
         path.unlink()
         present = 0
@@ -259,9 +253,7 @@ def _fetch(url, path, first, last, timeout, progress):
 
 
 def http_get(url, dest, tries=8, timeout=60):
-    """Download a URL to `dest` with a progress bar; skipped when `dest` exists. If the server serves byte ranges the
-    file is fetched as parts of PART_BYTES, PARTS_AT_ONCE at a time, each kept in `dest`.parts/ until all are there;
-    otherwise as one stream into `dest`.part. Time-outs are retried and a rerun continues from the bytes on disk."""
+    """Resumable download of `url` to `dest`, in parallel byte ranges if possible; skipped when `dest` exists."""
     dest = Path(dest)
     if dest.exists():
         return dest
@@ -300,14 +292,14 @@ def http_get(url, dest, tries=8, timeout=60):
                     with open(part, "rb") as source:
                         shutil.copyfileobj(source, handle, 1 << 24)
             partial.replace(dest)
-            shutil.rmtree(parts_folder)  # parts deleted only once the file is in place
+            shutil.rmtree(parts_folder)
             return dest
     partial.replace(dest)
     return dest
 
 
 def hcp_keys(sid, kind="3T", release="HCP_1200"):
-    """S3 keys needed for one subject. kind: 3T | 7T (diffusion only; anatomy comes with 3T)."""
+    """S3 keys of one subject; kind 3T or 7T (diffusion only, the anatomy comes with 3T)."""
     base = f"{release}/{sid}/T1w"
     diffusion = "Diffusion" if kind == "3T" else "Diffusion_7T"
     keys = [f"{base}/{diffusion}/{name}" for name in ("data.nii.gz", "bvals", "bvecs", "nodif_brain_mask.nii.gz")]
@@ -322,7 +314,7 @@ def hcp_keys(sid, kind="3T", release="HCP_1200"):
 
 
 def hcp_figure_keys(sid, release="HCP_1200"):
-    """Very inflated surfaces of both hemispheres (same vertices and faces as the white surface); figures only."""
+    """S3 keys of the very inflated surfaces (figures only)."""
     return [
         f"{release}/{sid}/T1w/fsaverage_LR32k/{sid}.{hemi}.very_inflated_MSMAll.32k_fs_LR.surf.gii" for hemi in "LR"
     ]
@@ -339,7 +331,7 @@ def osf_download(cfg, names=tuple(OSF_FILES)):
 
 
 def update_manifest(cfg, rows):
-    """rows: (key, size, etag). Single-part S3 ETags are MD5 sums; multipart ones are recorded as-is."""
+    """Add (key, size, etag) rows to data/manifest.json."""
     path = cfg.P.data / "manifest.json"
     manifest = load_json(path) if path.exists() else {}
     for key, size, etag in rows:

@@ -1,118 +1,88 @@
-# An in-vivo retinotopic benchmark for tractography on low-quality diffusion MRI
+# Do learned fiber orientations improve tractography on low-quality diffusion MRI? An in-vivo retinotopic benchmark
 
-Code for the paper _An in-vivo retinotopic benchmark for tractography on low-quality diffusion MRI_
+The benchmark tracks the short connections between visual areas V1, V2 and V3 in low-quality diffusion MRI and scores
+each streamline against the same person's measured retinotopy. In the paper, learned fiber orientations improved this
+tractography on scans with few directions, but only modestly over CSD of a well-chosen harmonic order, which needs no
+training. Voxel-wise accuracy was informative but not sufficient to judge these connections.
 
-Short association fibres between visual areas V1, V2 and V3 link cortical points that represent the same location
-of the visual field. This repository turns that organisation into a benchmark for tractography. Each V1–V3
-streamline is scored against the person's own measured 7T retinotopy (HCP pRF maps) with the retinotopic
-specificity index (RSI), which compares its endpoint error with surrogates at the same cortical distance. The
-distance is measured in a straight line and along the surface, and a result counts only when it is significant and large enough with both.
-The pRF maps are never used as network input or target.
+It covers 164 test subjects, 12 low-quality protocols and two other acquired datasets. The methods are CSD at several
+harmonic orders, RUMBA-SD, CSD after denoising or interpolation, probabilistic tracking, FOD-Net, a signal U-Net, a
+voxel-wise MLP and FODRefine, our CSD-correcting network. Networks are trained on 12, 35 or 100 subjects. The package is
+`retinopath`.
 
-The benchmark covers 164 test subjects, 12 simulated low-quality protocols (fewer directions, larger voxels, more
-noise) and two acquired datasets (HCP 7T diffusion and the Natural Scenes Dataset). Methods scored with the same
-seeds and tracker: classical CSD, RUMBA-SD, CSD after MP-PCA denoising or interpolation, FOD-Net (Zeng et al. 2022,
-re-implemented), a signal U-Net, a voxel-wise MLP, and the CSD-correcting network FODRefine trained with a voxel loss
-(`voxel`) or with an added path-consistency loss (`path`), on 12, 35 and 100 training subjects.
+## Folders
 
-The code name is `retinopath`. Background, method and design are in [docs/01-overview.md](docs/01-overview.md).
+| Path | Contents |
+|---|---|
+| `config.yaml` | All settings, documented in place |
+| `notebooks/` | The experiment, `00` to `10`, run in order |
+| `src/retinopath/` | Library used by the notebooks |
+| `analyses/` | Scripts of the paper's tables and figures |
+| `scripts/` | Setup, data download, running the notebooks |
+| `docs/` | Documentation |
+| `data/`, `outputs/` | Created at run time |
 
-## Layout
+## Installation
 
-| Path                | Contents                                         |
-| ------------------- | ------------------------------------------------ |
-| `config.yaml`       | All paths and settings, each documented in place |
-| `notebooks/`        | The experiment, `00` to `10`, run in order       |
-| `src/retinopath/`   | Library used by the notebooks                    |
-| `analyses/`         | Two-null tests, controls of the index, statistics |
-| `scripts/`          | Setup, data download, running the notebooks      |
-| `docs/`             | Documentation (list below)                       |
-| `data/`, `outputs/` | Created at run time, not tracked                 |
-
-## Run on macOS (Apple silicon)
-
-Uses the MPS device. Intended for the small test configuration (`dev:` block of `config.yaml`: a few subjects,
-one hemisphere, short training).
+Python 3.12 or 3.13. Linux with an NVIDIA GPU for the full experiment, macOS with Apple silicon for the small test
+run.
 
 ```bash
+git clone https://github.com/Faysal1000/brain-retinopath.git
+cd brain-retinopath
 bash scripts/setup.sh
 ```
 
-```bash
-cp .env.example .env    # then add your HCP keys, see docs/02-data.md
-```
+## Data
+
+The data are public but not included. Request HCP S3 keys at https://balsa.wustl.edu and, for the Natural Scenes
+Dataset, fill in the form at https://naturalscenesdataset.org. Then add the keys to `.env`.
 
 ```bash
-bash scripts/download_data.sh dev
+cp .env.example .env
 ```
+
+See [docs/02-data.md](docs/02-data.md).
+
+## Run
 
 ```bash
-bash scripts/run_all.sh dev
+bash scripts/download_data.sh dev && bash scripts/run_all.sh dev    # small test run
+bash scripts/download_data.sh && bash scripts/run_all.sh full       # full experiment, about 336 GB
 ```
 
-## Run on NVIDIA DGX Spark (Linux aarch64, CUDA 13)
+A stopped run continues when the same command is run again.
 
-```bash
-sudo apt update && sudo apt install -y python3 python3-venv python3-pip python3-dev git tmux
-```
+## Score your own method
 
-```bash
-git clone https://github.com/Faysal1000/brain-retinopath.git retinopath && cd retinopath
-```
+Write an fODF for each degraded scan. The benchmark tracks and scores it like every other method. See
+[docs/08-add-a-method.md](docs/08-add-a-method.md).
 
-```bash
-bash scripts/setup.sh
-```
+## Analyses of the paper
 
-```bash
-cp .env.example .env    # then add your HCP keys, see docs/02-data.md
-```
-
-```bash
-bash scripts/download_data.sh
-```
-
-```bash
-bash scripts/run_all.sh full
-```
-
-`run_all.sh` executes the eleven notebooks in order, printing their output live (progress bars, training
-progress with hours left), and saves executed copies to `outputs/executed/`. It can be
-stopped at any time; running the same command again continues from where it stopped. The notebooks can also be
-opened in Jupyter with the `retinopath` kernel and run by hand (`DEV_MODE` is set in the first cell).
+The scripts in `analyses/` compute the numbers of the paper's tables and figures from the scores of each person. The
+scores and the results are on Hugging Face (see below). [analyses/README.md](analyses/README.md) lists every script.
 
 ## Documentation
 
-Read the pages in order; each builds on the ones before it.
+1. [Overview](docs/01-overview.md)
+2. [Data](docs/02-data.md)
+3. [Running](docs/03-running.md)
+4. [Configuration](docs/04-configuration.md)
+5. [Preprocessing and fODF reconstruction](docs/05-preprocessing.md)
+6. [Networks and training](docs/06-network.md)
+7. [Tractography, scoring and statistics](docs/07-scoring.md)
+8. [Add your own method](docs/08-add-a-method.md)
 
-1. [Overview](docs/01-overview.md): the question, what we do, hypotheses, pipeline and network diagrams, notebooks
-2. [Data](docs/02-data.md): datasets, access, download, terms of use
-3. [Running](docs/03-running.md): setup, stopping and resuming, GPUs, troubleshooting
-4. [Configuration](docs/04-configuration.md): settings and what changing them costs
-5. [Preprocessing](docs/05-preprocessing.md): crops, tissue maps, retinotopy, protocol simulation, network inputs, classical fODFs
-6. [Network](docs/06-network.md): architectures, path-consistency loss, variants, training
-7. [Scoring](docs/07-scoring.md): tractography, retinotopic scores, statistics
-8. [Code](docs/08-code.md): files, modules, cached steps, outputs, file formats
-9. [Development experiments](docs/09-development.md): how the network and the loss settings were chosen
+## Trained networks and scores
 
-## FOD-Net
-
-`model.FODNet` re-implements the published FOD-Net architecture (Zeng et al., Medical Image Analysis 79:102431, 2022) from its paper and code (https://github.com/ruizengalways/FOD-Net, CC BY-NC-SA 4.0); with the same weights its
-output matches the authors' code to 1e-15. It is trained on our data with the same subjects, steps and model
-selection as the other networks (variant `fodnet`, see [docs/06-network.md](docs/06-network.md)). Cite Zeng et al.
-(2022) when you use it.
-
-## Trained networks
-
-The weights of all 25 trained networks, with a loader and a model card, are on Hugging Face:
 https://huggingface.co/Faysal1000/brain-retinopath
 
 ## Data terms
 
-The Human Connectome Project and Natural Scenes Dataset data are not redistributed here and must not be committed.
-See [docs/02-data.md](docs/02-data.md) for the terms and the required acknowledgements.
+Do not commit data of the Human Connectome Project or the Natural Scenes Dataset. The terms and the required
+acknowledgments are in [docs/02-data.md](docs/02-data.md#terms).
 
 ## License
 
-MIT (see [LICENSE](LICENSE)), except the FOD-Net re-implementation (`model.FODNet`). It follows the authors' published code,
-which is licensed under CC BY-NC-SA 4.0, and is available under those terms.
+MIT, see [LICENSE](LICENSE).

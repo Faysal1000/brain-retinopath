@@ -1,5 +1,7 @@
-"""Cached steps per session (one scan: 3T, 7T, retest, nsd, nsd2): crop -> protocol -> fODF -> tractogram -> scores.
-A method is the fODF name plus an optional tracker suffix (csd, net_path_s0, csd+prob); no suffix = particle filter.
+"""Cached steps per session (one scan): crop, protocol, fODF, tractogram, scores.
+
+A method is an fODF name plus an optional tracker suffix (csd, net_path_s0, csd+prob); no suffix = particle filter.
+Download all data of a configuration: python -m retinopath.pipeline [--dev] [--connections N] [--list]
 """
 
 import copy, hashlib, itertools, json, shutil, threading
@@ -32,14 +34,13 @@ CLASSICAL = {"csd": "msmt_csd", "rumba": "rumba"}  # label -> recon method ("csd
 
 
 def split_method(method):
-    """'csd+prob' -> ('csd', 'prob'); 'csd' -> ('csd', 'pft'). Trackers: pft, prob, and retrack (pft with another
-    random stream: the same fODF and seeds tracked again, the control of the degradation analysis)."""
+    """'csd+prob' -> ('csd', 'prob'), 'csd' -> ('csd', 'pft'); 'retrack' is pft with another random stream."""
     base, _, tracker = method.partition("+")
     return base, tracker or "pft"
 
 
 def session(sid, kind="3T"):
-    """dict(sid, kind, release, dwi folder name, tag = cache folder name: sid for 3T, else sid_kind)."""
+    """Description of one scan; `tag` is its cache folder name."""
     return dict(
         sid=str(sid),
         kind=kind,
@@ -50,7 +51,7 @@ def session(sid, kind="3T"):
 
 
 def cfg_for(cfg, session):
-    """Settings for this session: NSD has its own seed density and eccentricity limit (config.yaml, `nsd:`)."""
+    """NSD sessions get their own seed density and eccentricity limit (config.yaml, `nsd:`)."""
     if not session["kind"].startswith("nsd"):
         return cfg
     adjusted = copy.deepcopy(cfg)
@@ -60,17 +61,15 @@ def cfg_for(cfg, session):
 
 
 def sdir(cfg, session, method=""):
-    """Cache folder of a session; files of trained networks (net_*) go under the run's own output folder."""
+    """Cache folder of a session; files of net_* methods go under the run's own output folder."""
     root = cfg.P.out / "cache" if method.startswith("net_") else cfg.P.cache
     folder = root / session["tag"]
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
-# ---------------------------------------------------------------- one session per core
 def each(cfg, function, items, desc=None, gb=2.0):
-    """[function(cfg, item) for item in items], one item per worker process (at most one per `gb` GB of free
-    memory); spare cores go to each worker's own fits."""
+    """[function(cfg, item)] in parallel, at most one worker per `gb` GB of free memory."""
     import psutil
     from joblib import Parallel, delayed
     from tqdm.auto import tqdm
@@ -95,13 +94,12 @@ def each(cfg, function, items, desc=None, gb=2.0):
     return out
 
 
-# ---------------------------------------------------------------- crop
 def prepare(cfg, session, s3=None):
-    """Download (if needed) and cache the occipital crop of one session."""
+    """Download if needed and cache the crop of one session."""
     folder = sdir(cfg, session)
     if (folder / "anat.npz").exists() and (folder / "dwi.npz").exists():
         return folder
-    if session["kind"].startswith("nsd"):  # nsd = first diffusion run, nsd2 = second run
+    if session["kind"].startswith("nsd"):
         run = 2 if session["kind"] == "nsd2" else 1
         nsd.nsd_download(cfg, session["sid"], run)
         anat = nsd.build_anat(cfg, session["sid"], run)
@@ -112,7 +110,7 @@ def prepare(cfg, session, s3=None):
     raw = subject_dir(cfg, session["sid"], session["release"])
     if not (raw / session["dwi"] / "data.nii.gz").exists() or not (raw / "aparc+aseg.nii.gz").exists():
         if session["kind"] != "7T" or not (raw / "aparc+aseg.nii.gz").exists():
-            hcp_download(cfg, session["sid"], "3T", session["release"], s3)  # anatomy + 3T diffusion
+            hcp_download(cfg, session["sid"], "3T", session["release"], s3)
         if session["kind"] == "7T":
             hcp_download(cfg, session["sid"], "7T", session["release"], s3)
     anat = build_anat(cfg, session["sid"], session["release"], session["dwi"])
@@ -125,8 +123,7 @@ def prepare(cfg, session, s3=None):
 
 
 def prepare_all(cfg, sessions, desc="crops"):
-    """prepare() for every session, in parallel: unpacking a scan takes one core for several seconds. 7T sessions
-    come after the others, because a 7T crop uses the anatomy files its 3T session may still be fetching."""
+    """prepare() in parallel; 7T last, as those crops use the anatomy files of the 3T sessions."""
     each(cfg, prepare, [session for session in sessions if session["kind"] != "7T"], desc)
     each(cfg, prepare, [session for session in sessions if session["kind"] == "7T"], f"{desc} (7T)")
 
@@ -143,8 +140,8 @@ def load_dwi(cfg, session):
 
 
 def group_key_source(cfg, anat, sid="999999"):
-    """Group-average retinotopy on this subject's vertices (template key)."""
-    if "tpl_ang" in anat:  # NSD: carried over through the fsaverage sphere
+    """Group-average retinotopy on this subject's vertices."""
+    if "tpl_ang" in anat:
         return {f"prf_{quantity}": anat[f"tpl_{quantity}"] for quantity in ("ang", "ecc", "r2")}
     prf = load_prf(cfg, sid)
     return {
@@ -153,9 +150,8 @@ def group_key_source(cfg, anat, sid="999999"):
     }
 
 
-# ---------------------------------------------------------------- protocol
 def protocol(cfg, session, name, anat=None):
-    """Simulated acquisition `name` (config.yaml) or the scan as acquired (name == 'NATIVE')."""
+    """Simulated acquisition `name` of config.yaml, or the scan as acquired for 'NATIVE'."""
     anat = anat if anat is not None else load_anat(cfg, session)
     dwi, bvals, bvecs, _ = load_dwi(cfg, session)
     if name == "NATIVE":
@@ -173,15 +169,14 @@ def protocol(cfg, session, name, anat=None):
 
 
 def anat_channels(anat):
-    """7 anatomical input channels: wm, gm, csf, signed distance / 5 mm, inward normal (3)."""
+    """Anatomical input channels: wm, gm, csf, signed distance / 5 mm, inward normal (3)."""
     return np.concatenate([anat["pve"], np.clip(anat["sdist"] / 5.0, -2, 2)[None], anat["normal_field"]]).astype(
         np.float32
     )
 
 
 def net_input(cfg, session, name, anat=None, source="signal"):
-    """Cached float16 network input of protocol `name` on the crop grid: the CSD fODF (source = fodf) or the
-    per-shell signal SH (source = signal)."""
+    """Cached float16 network input on the crop grid: CSD fODF (source='fodf') or signal SH (source='signal')."""
     path = sdir(cfg, session) / (f"in_{name}.npy" if source == "signal" else f"in_{name}_fodf.npy")
     if path.exists():
         return np.load(path)
@@ -211,7 +206,7 @@ def _inputs_of(cfg, job):
 
 
 def inputs_for(cfg, sessions, names, source="signal", desc="network inputs"):
-    """Cached network inputs of these sessions and protocols, one session per worker."""
+    """Cache net_input of these sessions and protocols, one session per worker."""
     input_file = lambda session, name: sdir(cfg, session) / (
         f"in_{name}.npy" if source == "signal" else f"in_{name}_fodf.npy"
     )
@@ -228,14 +223,15 @@ def inputs_for(cfg, sessions, names, source="signal", desc="network inputs"):
 
 
 def net_inputs_all(cfg, sids):
-    """Cached network inputs of every training protocol for these subjects, one subject per worker."""
+    """Cache the inputs of every training protocol for these subjects."""
     each(cfg, _net_inputs, sids, "network inputs")
 
 
-# ---------------------------------------------------------------- fODF
 def fodf(cfg, session, name, method, device="cpu", anat=None):
-    """fODF of `method` on protocol `name`. Returns dict(sh, affine, pve). Methods: msmt_csd (reference), csd, rumba,
-    csd_mppca (denoise first), csd_interp (interpolate the DWIs to the reference grid first)."""
+    """dict(sh, affine, pve) of a cached or new fit.
+
+    Methods: msmt_csd (reference), csd, rumba, csd_mppca, csd_interp; files of net_* methods must already exist.
+    """
     path = sdir(cfg, session, method) / f"fodf_{name}_{method}.npz"
     if path.exists():
         stored = np.load(path)
@@ -261,14 +257,14 @@ def _fodf_file(cfg, job):
 
 
 def _gpu_fit(cfg, name, method, device):
-    """True for the fits that have a GPU solver: multi-shell CSD and RUMBA-SD, on CUDA."""
+    """True for fits with a GPU solver: multi-shell CSD and RUMBA-SD on CUDA."""
     recon = cfg.ref_model if method == "msmt_csd" else CLASSICAL.get(method.split("_")[0], "msmt_csd")
     multi = name == "NATIVE" or len(cfg.protocols[name]["shells"]) > 1
     return str(device).startswith("cuda") and (recon == "rumba" or (recon == "msmt_csd" and multi))
 
 
 def fodf_all(cfg, sessions, name, method, device="cpu", desc="fODF"):
-    """fodf() for every session: GPU fits one after another in this process, the others one session per core."""
+    """fodf() for every session: GPU fits in this process, the others one session per core."""
     todo = [session for session in sessions if not (sdir(cfg, session, method) / f"fodf_{name}_{method}.npz").exists()]
     if _gpu_fit(cfg, name, method, device):
         from tqdm.auto import tqdm
@@ -280,7 +276,7 @@ def fodf_all(cfg, sessions, name, method, device="cpu", desc="fODF"):
 
 
 def save_fodf(cfg, session, name, method, sh, affine, pve):
-    """Store the fODF as float16 and return it as read back, so new and cached fits track alike."""
+    """Store as float16 and return the values as read back, so new and cached fits track alike."""
     sh, pve = sh.astype(np.float16), pve.astype(np.float16)
     atomic(
         sdir(cfg, session, method) / f"fodf_{name}_{method}.npz",
@@ -290,16 +286,17 @@ def save_fodf(cfg, session, name, method, sh, affine, pve):
 
 
 def on_ref_grid(fodf_volume, anat):
-    """SH volume resampled to the crop grid (for voxel-wise comparison with the reference)."""
+    """SH of a fODF dict resampled to the crop grid."""
     if tuple(fodf_volume["sh"].shape[1:]) == tuple(anat["shape"]):
         return fodf_volume["sh"]
     return np.moveaxis(to_grid(np.moveaxis(fodf_volume["sh"], 0, -1), anat["shape"]), -1, 0)
 
 
-# ---------------------------------------------------------------- tractogram
 def tract(cfg, session, name, method, device="cpu", anat=None, tag=""):
-    """V1-V3 tractogram: end vertices, counts, density map and streamlines; same seeds for every method. Tracked
-    again when the stored tracking settings differ. tag: cache-file suffix for other tracking settings."""
+    """Cached V1-V3 tractogram, same seeds for every method; tracked again when the tracking settings change.
+
+    tag: file-name suffix for other tracking settings.
+    """
     path = sdir(cfg, session, method) / f"tract_{name}_{method}{tag}.npz"
     cfg = cfg_for(cfg, session)
     settings = json.dumps([dict(cfg.tracking), cfg.seeds_per_vertex], sort_keys=True)
@@ -313,13 +310,18 @@ def tract(cfg, session, name, method, device="cpu", anat=None, tag=""):
         out = proximity_tract(anat, cfg)
     else:
         base, tracker = split_method(method)
-        # every method on the crop grid with the same tissue maps
         fodf_volume = fodf(cfg, session, name, base, device, anat)
         retrack = tracker == "retrack"
         streamlines = run_tracking(
-            on_ref_grid(fodf_volume, anat), anat["affine"], anat["pve"], seeds, cfg, cfg.seed + retrack, 1,
+            on_ref_grid(fodf_volume, anat),
+            anat["affine"],
+            anat["pve"],
+            seeds,
+            cfg,
+            cfg.seed + retrack,
+            1,  # one thread: sessions run in parallel
             "pft" if retrack else tracker,
-        )  # one thread: sessions run in parallel
+        )
         ends = endpoints(streamlines, anat, cfg)
         lower, higher, pair, keep = area_pairs(ends, anat)
         streamlines = [streamlines[index] for index in keep]
@@ -341,7 +343,7 @@ def tract(cfg, session, name, method, device="cpu", anat=None, tag=""):
 
 
 def proximity_tract(anat, cfg, scale_mm=5.0, max_mm=30.0):
-    """Diffusion-free lower bound: each seed vertex joined to a vertex of another area, p ~ exp(-distance / scale)."""
+    """Diffusion-free control: each seed vertex joined to a vertex of another area, p ~ exp(-distance / scale)."""
     rng = np.random.default_rng(cfg.seed)
     roi_vertices = np.flatnonzero(anat["area"] > 0)
     tree = cKDTree(anat["verts"][roi_vertices])
@@ -372,14 +374,14 @@ def proximity_tract(anat, cfg, scale_mm=5.0, max_mm=30.0):
     )
 
 
-# ---------------------------------------------------------------- scores
 def scores(
     cfg, session, name, method, ref=("REF", "msmt_csd"), anat=None, graph=None, group=None, atlas=None, device="cpu"
 ):
-    """One row of results for (session, protocol, method). group / atlas: alternative keys (group-average pRF maps,
-    anatomical atlas); each adds its own RSI columns with the prefix template_ / atlas_."""
+    """Cached result row of (session, protocol, method).
+
+    group, atlas: other retinotopic maps, scored into template_* and atlas_* columns.
+    """
     cfg = cfg_for(cfg, session)
-    # cache key: the tracking settings and the analysis settings that change the scores but not the tractogram
     signature = json.dumps(
         [
             dict(cfg.tracking),
@@ -397,7 +399,7 @@ def scores(
     cache = (
         sdir(cfg, session, method) / f"scores_{name}_{method}_{hashlib.md5(signature.encode()).hexdigest()[:8]}.json"
     )
-    if cache.exists():  # already scored with these analysis settings
+    if cache.exists():
         return load_json(cache)
     anat = anat if anat is not None else load_anat(cfg, session)
     tractogram = tract(cfg, session, name, method, device, anat)
@@ -459,8 +461,7 @@ def streamlines_of(tractogram):
 
 
 def retest_scores(cfg, sid, name="REF", method="msmt_csd", kinds=("3T", "retest")):
-    """Agreement of the V1-V3 tractograms of two scans of one person. HCP retest is first aligned rigidly on the
-    corresponding surface vertices; NSD runs (kinds=("nsd", "nsd2")) share one space."""
+    """Agreement of two scans of one person; HCP retest is aligned rigidly on the surface vertices first."""
     first, second = session(sid, kinds[0]), session(sid, kinds[1])
     first_anat, second_anat = load_anat(cfg, first), load_anat(cfg, second)
     first_tract, second_tract = tract(cfg, first, name, method, anat=first_anat), tract(
@@ -497,10 +498,8 @@ def retest_scores(cfg, sid, name="REF", method="msmt_csd", kinds=("3T", "retest"
     )
 
 
-# ---------------------------------------------------------------- subject lists and result tables
 def make_subject_lists(cfg, s3=None):
-    """Seeded subject lists, saved to outputs/subjects.json. Test subjects have measured 7T retinotopy; training and
-    validation subjects come from the rest of HCP. development_subjects are in no test list (test, t7, retest)."""
+    """Subject lists drawn once and saved to outputs/subjects.json; development_subjects enter no test list."""
     path = cfg.P.out / "subjects.json"
     development = {str(sid) for sid in cfg.development_subjects or []}
     if path.exists():
@@ -516,7 +515,7 @@ def make_subject_lists(cfg, s3=None):
         if not cfg.subjects and development & set(lists["test"] + lists.get("retest", [])):
             raise SystemExit(f"{path} has development subjects in a test list; delete the file to draw again.")
         return lists
-    if cfg.subjects:  # DEV_MODE: the few subjects named in config.yaml
+    if cfg.subjects:
         lists = {group: list(sids) for group, sids in cfg.subjects.items()}
     else:
         s3 = s3 or hcp_client(cfg)
@@ -564,8 +563,7 @@ def make_subject_lists(cfg, s3=None):
 
 
 def robustness_rows(cfg, ses, variants):
-    """Reference RSI of one session under other settings (`variants`: name -> {"section.key": value}), each pRF
-    half, and dorsal / ventral / left / right subsets. tracking.* changes are tracked again from the same fODF."""
+    """Reference RSI of a session under other settings ({name: {'section.key': value}}), pRF halves and subsets."""
     anat = load_anat(cfg, ses)
     reference = tract(cfg, ses, "REF", "msmt_csd", anat=anat)
     score = lambda adjusted, tractogram=reference, selected=slice(None), **options: M.retinotopic_scores(
@@ -609,8 +607,7 @@ def robustness_rows(cfg, ses, variants):
 
 
 def sampling_rows(cfg, ses, combos, threshold):
-    """For each (protocol, method) of one session: the scores of the same fODF tracked with the sampling threshold
-    `threshold`, and the width of its lobes at the threshold of the main tracker."""
+    """Scores and lobe width of (protocol, method) fODFs tracked with another sampling threshold."""
     anat = load_anat(cfg, ses)
     adjusted = copy.deepcopy(cfg)
     adjusted.tracking["pmf_threshold"] = threshold
@@ -646,7 +643,7 @@ def _gpu_fits(cfg, sessions, fits, device, errors):
 def _grid_rows(cfg, session, combos, options, last=()):
     anat = load_anat(cfg, session)
     keyed = "prf_ang" in anat
-    graph = M.Geodesic(anat) if keyed else None  # surface distances, shared by all combinations
+    graph = M.Geodesic(anat) if keyed else None
     group = group_key_source(cfg, anat) if keyed else None
     atlas = atlas_key_source(cfg, anat, session) if keyed else None
     order = sorted(range(len(combos)), key=lambda index: (combos[index][0], split_method(combos[index][1])[0]) in last)
@@ -658,8 +655,7 @@ def _grid_rows(cfg, session, combos, options, last=()):
 
 
 def run_grid(cfg, sessions, combos, name, device="cpu", **options):
-    """Scores for every session x (protocol, method), saved to outputs/results/<name>.csv. One session per worker;
-    with a CUDA device a thread also fits the GPU-solvable fODFs, from the last session backwards."""
+    """Scores of every session x (protocol, method), saved to outputs/results/<name>.csv."""
     import pandas as pd, threading
 
     fits = [
@@ -667,7 +663,7 @@ def run_grid(cfg, sessions, combos, name, device="cpu", **options):
         for fit in dict.fromkeys((name, split_method(method)[0]) for name, method in combos)
         if fit[1] != "proximity" and not fit[1].startswith("net_") and _gpu_fit(cfg, *fit, device)
     ]
-    for hemi in cfg.hemis:  # atlas files: fetched here, not by every worker
+    for hemi in cfg.hemis:  # atlas files are fetched here, not by every worker
         atlas_files(cfg, hemi)
         if any(not session["kind"].startswith("nsd") for session in sessions):
             nsd.bridge_file(cfg, hemi)
@@ -689,10 +685,8 @@ def run_grid(cfg, sessions, combos, name, device="cpu", **options):
     return df
 
 
-# ---------------------------------------------------------------- download everything
 def download_all(cfg, workers=16, list_only=False, connections=256):
-    """Fetch every file the configured run needs (OSF, HCP S3, NSD); complete files are skipped.
-    connections: 8 MB parts fetched at once; workers: parallel size checks. Returns (key, bytes, etag) rows."""
+    """Fetch every file of the configured run; complete files are skipped."""
     osf_download(cfg)
     subjects = make_subject_lists(cfg)
     print({key: len(entry) for key, entry in subjects.items()}, flush=True)
@@ -711,7 +705,7 @@ def download_all(cfg, workers=16, list_only=False, connections=256):
         if job[0] == "hcp"
         else (cfg.P.cache / f"{job[1]}_{'nsd2' if job[2] == 2 else 'nsd'}" / "dwi.npz").exists()
     )
-    jobs = [job for job in dict.fromkeys(jobs) if not cached(job)]  # already cropped: raw files not needed
+    jobs = [job for job in dict.fromkeys(jobs) if not cached(job)]
     print(len(jobs), "scans to fetch or verify", flush=True)
     if list_only:
         return []
@@ -733,7 +727,7 @@ def download_all(cfg, workers=16, list_only=False, connections=256):
         if job[0] == "nsd"
         for key in nsd.nsd_keys(job[1], job[2])
     ]
-    # inflated surfaces of the test subjects for the figures (notebook 10); fetched even when a scan is cropped
+    # inflated surfaces for the figures, needed even for scans that are already cropped
     files += [(s3, HCP_BUCKET, key, cfg.P.hcp / key) for sid in subjects["test"] for key in hcp_figure_keys(sid)]
     files = list({file[2]: file for file in files}.values())
     rows = _fetch_files(files, workers, connections)
@@ -749,7 +743,7 @@ def download_all(cfg, workers=16, list_only=False, connections=256):
 
 
 def _fetch_files(files, workers, connections):
-    """Download the missing (client, bucket, key, dest) files with one progress bar. Returns (key, bytes, etag)."""
+    """Download the missing files with one progress bar; returns (key, bytes, etag) rows."""
     from concurrent.futures import ThreadPoolExecutor
     from tqdm.auto import tqdm
 
@@ -789,7 +783,7 @@ def _fetch_files(files, workers, connections):
     return rows + [(file[2], size[0], size[2]) for file, size in zip(files, sizes) if not size[1]]
 
 
-if __name__ == "__main__":  # python -m retinopath.pipeline [--dev] [--connections N] [--list]
+if __name__ == "__main__":
     import argparse
     from .core import load_config
 

@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Download every file a run needs, before running any notebook.
-#   bash scripts/download_data.sh              everything for the `full:` block of config.yaml
-#   bash scripts/download_data.sh dev          the few subjects of the `dev:` block
-#   CONNECTIONS=1024 bash scripts/download_data.sh   more parallel downloads (default 256; up to 4096)
-# Needs .env with the HCP keys. Complete files are skipped: stop with Ctrl-C and run again to continue.
+# Download all data of a run. Usage: bash scripts/download_data.sh [dev]
+# Needs .env with the HCP keys; run again to continue. CONNECTIONS sets the parallel downloads (default 256).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -x .venv/bin/python ] || { echo "run setup first: bash scripts/setup.sh"; exit 1; }

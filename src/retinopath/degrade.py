@@ -1,4 +1,4 @@
-"""Turn a full-quality HCP crop into a lower-quality acquisition: fewer shells/directions, coarser voxels, noise."""
+"""Simulate a lower-quality acquisition from a full HCP crop: fewer shells and directions, larger voxels, noise."""
 
 import numpy as np
 import torch
@@ -7,7 +7,7 @@ from scipy.ndimage import convolve1d
 
 
 def pick_directions(bvecs, count):
-    """Greedy farthest-point subset of n directions (antipodally symmetric), deterministic."""
+    """Indices of `count` spread-out directions (greedy farthest point, antipodally symmetric, deterministic)."""
     if count == "all" or count >= len(bvecs):
         return np.arange(len(bvecs))
     cosine = np.abs(bvecs @ bvecs.T)
@@ -22,7 +22,7 @@ def pick_directions(bvecs, count):
 
 
 def select_volumes(bvals, bvecs, shells, n_b0):
-    """Volume indices: the first n_b0 b=0 volumes, then for each shell {b: n} the pick_directions subset."""
+    """Volume indices: the first n_b0 b=0 volumes, then n directions of each shell {b: n}."""
     indices = list(np.flatnonzero(bvals == 0)[:n_b0])
     for bvalue, count in shells.items():
         shell = np.flatnonzero(bvals == int(bvalue))
@@ -31,14 +31,16 @@ def select_volumes(bvals, bvecs, shells, n_b0):
 
 
 def resample(vol, affine, voxel_out, lowpass=True):
-    """Low-pass then trilinear resample a (X, Y, Z[, N]) volume to a coarser isotropic grid. Returns vol, affine."""
+    """Low-pass and trilinear resampling of (X, Y, Z[, N]) to a coarser isotropic grid; returns volume and affine."""
     voxel_in = float(abs(affine[0, 0]))
     if abs(voxel_out - voxel_in) < 1e-3:
         return vol, affine
     data = np.asarray(vol, np.float32)
-    sigma = np.sqrt(max(voxel_out**2 - voxel_in**2, 0)) / 2.355 / voxel_in  # input voxels; FWHM = sqrt(out^2 - in^2) mm
+    sigma = (
+        np.sqrt(max(voxel_out**2 - voxel_in**2, 0)) / 2.355 / voxel_in
+    )  # sigma in input voxels; FWHM = sqrt(out^2 - in^2) mm
     if sigma > 0 and lowpass:
-        # separable Gaussian, edges repeated (SciPy: torch's CPU conv3d fails on Linux aarch64)
+        # SciPy, because torch's CPU conv3d fails on Linux aarch64
         radius = int(np.ceil(3 * sigma))
         kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
         kernel /= kernel.sum()
@@ -51,15 +53,15 @@ def resample(vol, affine, voxel_out, lowpass=True):
     resampled = (
         F.interpolate(tensor, size=size, mode="trilinear", align_corners=False)[:, 0].permute(1, 2, 3, 0).numpy()
     )
-    scale = np.array(tensor.shape[2:]) / np.array(size)  # exact per-axis scale
+    scale = np.array(tensor.shape[2:]) / np.array(size)
     scaling = np.eye(4)
     scaling[:3, :3] = np.diag(scale)
-    scaling[:3, 3] = (scale - 1) / 2  # voxel-centre shift for align_corners=False
+    scaling[:3, 3] = (scale - 1) / 2  # voxel-center shift for align_corners=False
     return (resampled[..., 0] if vol.ndim == 3 else resampled), affine @ scaling
 
 
 def to_grid(vol, shape):
-    """Trilinear resample of (X, Y, Z[, N]) back onto a grid that shares the same field of view."""
+    """Trilinear resampling of (X, Y, Z[, N]) onto `shape` over the same field of view."""
     tensor = torch.from_numpy(np.ascontiguousarray(vol)).float()
     tensor = tensor[..., None] if tensor.ndim == 3 else tensor
     resampled = (
@@ -84,11 +86,11 @@ def add_rician(dwi, bvals, snr, wm, rng):
 
 
 def make_protocol(dwi, bvals, bvecs, affine, pve, spec, n_b0=3, seed=0):
-    """Return dict(dwi, bvals, bvecs, affine, pve) for one protocol spec from config.yaml."""
+    """dict(dwi, bvals, bvecs, affine, pve) of one protocol spec of config.yaml."""
     indices = select_volumes(bvals, bvecs, spec["shells"], n_b0)
     signal, kept_bvals, kept_bvecs = dwi[..., indices], bvals[indices], bvecs[indices]
     signal, new_affine = resample(signal, affine, spec["voxel"])
     tissue = np.stack([resample(tissue_map, affine, spec["voxel"])[0] for tissue_map in pve])
-    if spec.get("snr"):  # after resampling, on the acquired voxels
+    if spec.get("snr"):  # on the acquired voxels, so after resampling
         signal = add_rician(signal, kept_bvals, spec["snr"], tissue[0], np.random.default_rng(seed))
     return dict(dwi=signal, bvals=kept_bvals, bvecs=kept_bvecs, affine=new_affine.astype(np.float32), pve=tissue)

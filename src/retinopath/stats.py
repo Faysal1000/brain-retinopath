@@ -15,7 +15,7 @@ def _clean(x, y=None):
 
 
 def hodges_lehmann(differences):
-    """Pseudo-median of differences: median of all pairwise averages."""
+    """Median of all pairwise averages of the differences."""
     first, second = np.triu_indices(len(differences))
     return float(np.median((differences[first] + differences[second]) / 2)) if len(differences) else np.nan
 
@@ -42,9 +42,10 @@ def bootstrap_ci(values, statistic=np.median, n_resamples=10000, seed=0, alpha=0
 
 
 def paired_test(x, y=None, alternative="two-sided", shift=0.0, n_boot=10000):
-    """Wilcoxon signed-rank test of x - y (or of x against 0), with effect sizes and a bootstrap interval.
-    `shift` is added to the differences for the test (non-inferiority margin); median, Hodges-Lehmann estimate and
-    interval describe the differences themselves. Too few subjects -> p = NaN, never an error."""
+    """Wilcoxon signed-rank test of x - y (or x), effect sizes and a bootstrap interval of the median.
+
+    `shift` (non-inferiority margin) affects only the test; with too few subjects p is NaN.
+    """
     x, y = _clean(x, y)
     differences = x - y if y is not None else x
     shifted = differences + shift
@@ -72,8 +73,7 @@ def correct(p_values, method="holm"):
 
 
 def mixed_model(df, formula="rsi ~ C(method, Treatment('csd')) + C(protocol)", group="sid"):
-    """Linear mixed model with a random intercept per subject; method effects are relative to classical CSD.
-    Returns the fitted summary table or None."""
+    """Linear mixed model with a random intercept per subject; returns the summary table, or None."""
     import statsmodels.formula.api as smf
 
     try:

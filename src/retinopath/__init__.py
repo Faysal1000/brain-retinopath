@@ -1,1 +1,1 @@
-"""retinopath: measured-retinotopy benchmark and path-consistency loss for short association fibres."""
+"""Benchmark of V1-V3 tractography against measured retinotopy."""

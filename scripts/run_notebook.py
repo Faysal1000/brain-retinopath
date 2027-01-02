@@ -1,10 +1,6 @@
-"""Execute a notebook without a browser and print its text output while it runs (progress bars, training lines,
-errors). The executed copy, with all outputs, is written to `out`.
+"""Execute a notebook without a browser, printing its output live, and save the executed copy to OUT.
 
-    python scripts/run_notebook.py notebooks/05_training.ipynb outputs/executed/05_training.ipynb [--dev True|False]
-
---dev sets the DEV_MODE line of the first code cell in the copy; without it the notebook's own value is used.
-Progress bars are drawn as text: the widget bars of tqdm.auto need a browser and would print nothing here.
+Run: python scripts/run_notebook.py NOTEBOOK OUT [--dev True|False]
 """
 
 import argparse, re, sys
@@ -21,7 +17,7 @@ STOP_WORKERS = "from joblib.externals.loky import get_reusable_executor; get_reu
 class LiveClient(NotebookClient):
     def on_cell_start_(self, cell, cell_index):
         n = sum(c.cell_type == "code" for c in self.nb.cells) - 2  # the two inserted cells are not counted
-        k = sum(c.cell_type == "code" for c in self.nb.cells[:cell_index])  # code cells before this one
+        k = sum(c.cell_type == "code" for c in self.nb.cells[:cell_index])
         if 0 < k <= n and cell.cell_type == "code":
             first = cell.source.strip().splitlines()[0][:90] if cell.source.strip() else ""
             print(f"\n--- cell {k}/{n}: {first}", flush=True)

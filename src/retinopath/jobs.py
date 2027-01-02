@@ -1,4 +1,4 @@
-"""Run independent jobs on everything available: all local GPUs, or all nodes listed in config.yaml."""
+"""Run independent jobs on all local GPUs, or on all nodes listed in config.yaml."""
 
 import os, signal, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +12,7 @@ def n_gpus():
 
 
 def train_commands(cfg):
-    """(name, python-args) per training run: `path` and `voxel` run once per entry of train_seeds, other variants
-    only with the first seed."""
+    """(name, python arguments) per training run; only `path` and `voxel` run once per entry of train_seeds."""
     runs = [
         (variant, seed)
         for variant in cfg.variants
@@ -27,8 +26,7 @@ def train_commands(cfg):
 
 
 def run_jobs(cfg, jobs):
-    """jobs: list of (name, python-args). Slots = nodes x GPUs. Each slot runs its jobs one after another.
-    With `multi_gpu: ddp` and one machine, every job instead uses all local GPUs through torchrun."""
+    """Run (name, python arguments) jobs over nodes x GPUs; with multi_gpu: ddp on one machine each uses all GPUs."""
     logs = cfg.P.out / "logs"
     logs.mkdir(exist_ok=True)
     gpus, nodes = n_gpus(), list(cfg.nodes or [])
@@ -57,7 +55,6 @@ def run_jobs(cfg, jobs):
                 f"{name}: started (run {jobs.index((name, args)) + 1} of {len(jobs)}), log in {logs / (name + '.log')}",
                 flush=True,
             )
-            # every line goes to the log file and, prefixed with the run name, to the notebook (or terminal)
             with open(logs / f"{name}.log", "a") as log_file:
                 process = subprocess.Popen(
                     cmd,
@@ -75,7 +72,7 @@ def run_jobs(cfg, jobs):
                     log_file.flush()
                     print(f"[{name}] {line}", end="", flush=True)
                 return_code = process.wait()
-            results.append((name, return_code))  # rc 130: train.py saved a checkpoint after SIGINT/SIGTERM
+            results.append((name, return_code))  # 130: train.py saved a checkpoint after SIGINT or SIGTERM
             print(
                 f"{name}: {'ok' if return_code == 0 else 'stopped, checkpoint saved' if return_code == 130 else 'FAILED, see ' + str(logs / (name + '.log'))}",
                 flush=True,
@@ -86,7 +83,7 @@ def run_jobs(cfg, jobs):
         futures = [executor.submit(worker, slot) for slot in range(len(slots))]
         try:
             return [result for future in futures for result in future.result()]
-        except KeyboardInterrupt:  # notebook interrupted: ask every running training to save, then stop
+        except KeyboardInterrupt:
             stop["now"] = True
             for process in procs:
                 if process.poll() is None:

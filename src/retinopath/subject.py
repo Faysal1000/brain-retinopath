@@ -1,4 +1,4 @@
-"""Load one HCP subject into a compact occipital crop: diffusion, tissue maps, surfaces, retinotopy."""
+"""Occipital crop of one HCP subject: diffusion, tissue maps, surfaces, retinotopy (HCP 7T pRF results, OSF bw9ec)."""
 
 from pathlib import Path
 import h5py
@@ -16,16 +16,14 @@ CSF_LABELS = [4, 5, 14, 15, 24, 43, 44, 31, 63]
 QUANT = ["ang", "ecc", "gain", "meanvol", "r2", "rfsize"]  # order in prfresults.mat
 
 
-# ---------------------------------------------------------------- retinotopy (OSF bw9ec)
 def prf_subject_ids(cfg):
-    """Subject IDs in prfresults.mat as strings (includes the 9999xx group averages)."""
+    """Subject IDs of prfresults.mat, including the 9999xx group averages."""
     with h5py.File(cfg.P.osf / "prfresults.mat", "r") as file:
         return [str(int(subject)) for subject in np.array(file["subjectids"]).ravel()]
 
 
 def load_prf(cfg, sid):
-    """Per-vertex pRF results on the fsLR 32k mesh. Returns {hemi: {quantity: (32492, 3 fits)}}; NaN off cortex.
-    Fits: 0 = all runs, 1 = first half, 2 = second half."""
+    """{hemi: {quantity: (32492, 3)}} pRF results, NaN off cortex; fits: all runs, first half, second half."""
     cortex_index = np.load(ASSETS / "fslr32k_cortex_index.npz")
     with h5py.File(cfg.P.osf / "prfresults.mat", "r") as file:
         subject_ids = [str(int(subject)) for subject in np.array(file["subjectids"]).ravel()]
@@ -45,7 +43,7 @@ def load_prf(cfg, sid):
 
 
 def load_wang(cfg):
-    """Group atlas labels (Wang et al. 2015) on the fsLR 32k mesh -> {hemi: area (0, 1=V1, 2=V2, 3=V3), dorsal flag}."""
+    """{hemi: (area 0-3, dorsal flag)} from the atlas of Wang et al. 2015 on the fsLR 32k mesh."""
     cortex_index = np.load(ASSETS / "fslr32k_cortex_index.npz")
     with h5py.File(cfg.P.osf / "atlas.mat", "r") as file:
         all_labels = np.array(file["wang2015"]).ravel()[:59412].astype(int)
@@ -62,13 +60,12 @@ def load_wang(cfg):
     return out
 
 
-# ---------------------------------------------------------------- anatomy
 def subject_dir(cfg, sid, release="HCP_1200"):
     return cfg.P.hcp / release / str(sid) / "T1w"
 
 
 def load_surfaces(cfg, sid, release="HCP_1200", hemis="LR"):
-    """White-surface vertices (world mm), faces and outward unit normals (towards the pial surface)."""
+    """White-surface vertices (world mm), faces and unit normals towards the pial surface."""
     folder = subject_dir(cfg, sid, release) / "fsaverage_LR32k"
     out = {}
     for hemi in hemis:
@@ -82,13 +79,13 @@ def load_surfaces(cfg, sid, release="HCP_1200", hemis="LR"):
 
 
 def inflated_surface(cfg, sid, hemi, release="HCP_1200"):
-    """Very inflated surface of one hemisphere (same mesh as the white surface), for figures; None if missing."""
+    """Very inflated surface of a hemisphere for figures, or None."""
     path = subject_dir(cfg, sid, release) / "fsaverage_LR32k" / f"{sid}.{hemi}.very_inflated_MSMAll.32k_fs_LR.surf.gii"
     return nib.load(path).darrays[0].data.astype(np.float32) if path.exists() else None
 
 
 def crop_box(verts_world, affine, shape, margin_mm):
-    """Voxel bounding box (start, stop) around a set of world points."""
+    """Voxel box (start, stop) around world points."""
     voxels = nib.affines.apply_affine(np.linalg.inv(affine), verts_world)
     voxel_mm = np.abs(np.diag(affine)[:3])
     lower = np.floor(voxels.min(0) - margin_mm / voxel_mm).astype(int)
@@ -103,8 +100,10 @@ def shifted_affine(affine, start):
 
 
 def tissue_maps(seg_img, crop_affine, crop_shape):
-    """Tissue fractions (wm, gm, csf) and signed distance to the white-matter boundary (mm, negative inside), averaged
-    from the FreeSurfer segmentation into each crop voxel. Background counts as csf. Returns (3, X, Y, Z), (X, Y, Z)."""
+    """(wm, gm, csf) fractions and signed white-matter distance (mm, negative inside) on the crop grid.
+
+    Background counts as csf.
+    """
     seg = np.asanyarray(seg_img.dataobj)
     lower, upper = crop_box(
         nib.affines.apply_affine(crop_affine, np.array([[0, 0, 0], np.array(crop_shape) - 1.0])),
@@ -118,7 +117,7 @@ def tissue_maps(seg_img, crop_affine, crop_shape):
     gm = ~wm & ~csf
     voxel_mm = float(abs(seg_img.affine[0, 0]))
     signed_distance = (ndimage.distance_transform_edt(~wm) - ndimage.distance_transform_edt(wm)) * voxel_mm
-    # nearest crop-grid index of every high-resolution voxel; fractions are the mean over the voxels per crop voxel
+    # each fine voxel goes to the nearest crop voxel; fractions are means over those
     fine_voxels = (
         np.stack(np.meshgrid(*[np.arange(length) for length in seg.shape], indexing="ij"), -1).reshape(-1, 3) + lower
     )
@@ -138,7 +137,7 @@ def tissue_maps(seg_img, crop_affine, crop_shape):
 
 
 def build_anat(cfg, sid, release="HCP_1200", dwi_kind="Diffusion"):
-    """Everything except the diffusion signal. Coordinates are stored both in world mm and crop-voxel units."""
+    """Crop geometry, tissue maps, surfaces and retinotopy; coordinates in world mm and crop voxels."""
     hemis = "".join(cfg.hemis)
     folder = subject_dir(cfg, sid, release)
     image = nib.load(folder / dwi_kind / "data.nii.gz")
@@ -186,7 +185,6 @@ def build_anat(cfg, sid, release="HCP_1200", dwi_kind="Diffusion"):
         faces=np.concatenate(faces),
         hemis=hemis,
     )
-    # voxel-wise inward-normal field near the surface (anatomical input channels)
     tree = cKDTree(anat["verts_vox"])
     grid = np.stack(np.meshgrid(*[np.arange(length) for length in shape], indexing="ij"), -1).reshape(-1, 3)
     distance, nearest = tree.query(grid, distance_upper_bound=5.0 / cfg.ref_voxel)
@@ -206,7 +204,7 @@ def build_anat(cfg, sid, release="HCP_1200", dwi_kind="Diffusion"):
 
 
 def load_dwi_crop(cfg, sid, anat, release="HCP_1200", dwi_kind="Diffusion"):
-    """Cropped diffusion (X, Y, Z, N), b-values rounded to 1000, b-vectors (N, 3), mask; 7T resampled to `anat`."""
+    """Cropped diffusion (X, Y, Z, N), b-values rounded to 1000, b-vectors (N, 3) and mask."""
     folder = subject_dir(cfg, sid, release) / dwi_kind
     start, shape = anat["start"], anat.get("shape_native", anat["shape"])
     slices = tuple(slice(int(offset), int(offset + size)) for offset, size in zip(start, shape))

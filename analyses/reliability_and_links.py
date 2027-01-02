@@ -1,126 +1,143 @@
-"""Reliability of the RSI, H1 against the proximity bound, and the link between voxel-wise and retinotopic gains (Supplementary
-Table S12). From the stored per-subject result files; no new training, inference or tracking.
+"""Reference against the proximity-only control, test-retest reliability, ACC gain against RSI gain, streamline lengths.
 
-1. H1 against each subject's own proximity-only bound instead of 0 (paired one-sided Wilcoxon, Holm over the six tests), and the
-   same for the pooled RSI with both nulls.
-2. Test-retest reliability of the RSI for individual subjects: HCP retest (reference tractogram, 20 subjects) and the two NSD
-   diffusion runs (CSD, 8 subjects). ICC(2,1) with a subject bootstrap interval, within-subject SD, 95% limits of agreement.
-3. Across-subject Spearman correlation between the ACC gain and the RSI gain over CSD (P1-P3, both nulls, 12 and 100 training subjects).
-4. Median streamline length and streamline counts per method on P1-P3 and D12 (12 and 100 training subjects).
-Output: analyses/reliability_and_links.csv. Run: python reliability_and_links.py (project .venv)
+Input: scores of the main runs (RESULTS_ROOT). Output: reliability_and_links.csv.
+Run: python analyses/reliability_and_links.py
 """
-import os
-import sys
+
+from functools import partial
 
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.environ.get("RESULTS_ROOT", os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
-from retinopath import stats as S  # noqa: E402
+from common import CORE, FODNET_RUN, N_BOOT, NULLS, PAIRS, RUNS, read_scores, seed_mean, write_results
+from retinopath import stats
 
-B = 10_000
-OUT = os.environ.get("ANALYSES_OUT", HERE)
-R12, R100 = os.path.join(ROOT, "run", "results"), os.path.join(ROOT, "outputs_train100", "results")
-F100 = os.path.join(ROOT, "fodnet_train100", "results")
-NULLS = {"straight-line": "rsi_ree_all", "geodesic": "rsi_ree_geodesic_all"}
-all_seeds = lambda values: values.mean(skipna=False)  # noqa: E731
-variant_of = lambda method: method.str.extract(r"net_(.*)_s\d+")[0].fillna(method)  # noqa: E731
-rows = []
+SEED = 2026
+test = partial(stats.paired_test, n_boot=N_BOOT)
 
 
-def read(folder, name):
-    frame = pd.read_csv(os.path.join(folder, name))
-    frame["variant"] = variant_of(frame.method)
-    return frame
+def row(part, item, null="", protocol="", n_train="", **values):
+    return dict(part=part, item=item, null=null, protocol=protocol, n_train=n_train) | values
 
 
-def add(part, item, null="", protocol="", n_train="", **values):
-    rows.append(dict(part=part, item=item, null=null, protocol=protocol, n_train=n_train, **values))
+def proximity_tests(reference, control):
+    """H1 for each axis and area pair, and for the pooled RSI."""
+    add, rows = partial(row, "H1 against the proximity bound"), []
+    for pair in PAIRS:
+        for quantity, name in (("dlogecc", "eccentricity"), ("dang", "polar angle")):
+            first, second = (table[f"rsi_{quantity}_{pair}"] for table in (reference, control))
+            result = test(first, second.reindex(first.index), "greater")
+            rows.append(add(f"{name}, {pair}", bound_median=second.median(), p_holm=np.nan, **result))
+    for result, p_holm in zip(rows, stats.correct([result["p"] for result in rows])):
+        result["p_holm"] = p_holm
+    for null, column in NULLS.items():
+        first, second = reference[column], control[column].reindex(reference.index)
+        both = first.notna() & second.notna()
+        above = dict(bound_median=control[column].median(), share_above=float((first > second)[both].mean()))
+        rows.append(add("pooled RSI", null, **above, **test(first, second, "greater")))
+    return rows
 
 
-# 1. H1 against the proximity-only bound
-h1 = read(R12, "h1_reference.csv")
-ref, bound = h1[h1.method == "msmt_csd"].set_index("sid"), h1[h1.method == "proximity"].set_index("sid")
-tests = []
-for pair in ("V1-V2", "V2-V3", "V1-V3"):
-    for quantity, name in (("dlogecc", "eccentricity"), ("dang", "polar angle")):
-        column = f"rsi_{quantity}_{pair}"
-        tests.append((f"{name}, {pair}", bound[column].median(), S.paired_test(ref[column], bound[column].reindex(ref.index), "greater", n_boot=B)))
-for (item, level, test), p_holm in zip(tests, S.correct([t["p"] for _, _, t in tests], "holm")):
-    add("H1 against the proximity bound", item, bound_median=level, p_holm=p_holm, **test)
-for null, column in NULLS.items():
-    other = bound[column].reindex(ref.index)
-    ok = ref[column].notna() & other.notna()
-    add("H1 against the proximity bound", "pooled RSI", null=null, bound_median=bound[column].median(), share_above=float((ref[column] > other)[ok].mean()),
-        **S.paired_test(ref[column], other, "greater", n_boot=B))
-
-
-# 2. reliability
-def icc21(m):
-    n, grand = len(m), m.mean()
-    between = 2 * ((m.mean(1) - grand) ** 2).sum() / (n - 1)
-    scans = n * ((m.mean(0) - grand) ** 2).sum()
-    error = ((m - m.mean(1, keepdims=True) - m.mean(0) + grand) ** 2).sum() / (n - 1)
+def icc(scores):
+    """ICC(2,1) of an array with one row per subject and one column per scan."""
+    n, mean = len(scores), scores.mean()
+    between = 2 * ((scores.mean(1) - mean) ** 2).sum() / (n - 1)
+    scans = n * ((scores.mean(0) - mean) ** 2).sum()
+    error = ((scores - scores.mean(1, keepdims=True) - scores.mean(0) + mean) ** 2).sum() / (n - 1)
     return (between - error) / (between + error + 2 * (scans - error) / n)
 
 
 def reliability(item, null, first, second):
     pair = pd.concat([first, second], axis=1, keys=["first", "second"]).dropna()
-    m, d = pair.to_numpy(), (pair.second - pair["first"]).to_numpy()
-    rng = np.random.default_rng(2026)
-    boot = [icc21(m[rng.integers(0, len(m), len(m))]) for _ in range(B)]
+    scores, difference = pair.to_numpy(), (pair["second"] - pair["first"]).to_numpy()
+    rng = np.random.default_rng(SEED)
+    boot = [icc(scores[rng.integers(0, len(scores), len(scores))]) for _ in range(N_BOOT)]
     low, high = np.nanpercentile(boot, [2.5, 97.5])
-    add("reliability", item, null=null, n=len(m), median=float(np.median(d)), first_median=pair["first"].median(), second_median=pair.second.median(),
-        p=S.paired_test(pair.second, pair["first"], n_boot=B)["p"], icc=icc21(m), icc_lo=low, icc_hi=high, within_sd=d.std(ddof=1) / np.sqrt(2),
-        loa_lo=d.mean() - 1.96 * d.std(ddof=1), loa_hi=d.mean() + 1.96 * d.std(ddof=1), spearman=spearmanr(m[:, 0], m[:, 1])[0])
+    spread = difference.std(ddof=1)
+    return row(
+        "reliability",
+        item,
+        null,
+        n=len(scores),
+        median=float(np.median(difference)),
+        first_median=pair["first"].median(),
+        second_median=pair["second"].median(),
+        p=test(pair["second"], pair["first"])["p"],
+        icc=icc(scores),
+        icc_lo=low,
+        icc_hi=high,
+        within_sd=spread / np.sqrt(2),
+        loa_lo=difference.mean() - 1.96 * spread,
+        loa_hi=difference.mean() + 1.96 * spread,
+        spearman=spearmanr(*scores.T)[0],
+    )
 
 
-retest = read(R100, "retest_rsi.csv").set_index("sid")
-nsd1 = read(F100, "external_nsd.csv")
-nsd1 = nsd1[nsd1.method == "csd"].set_index("sid")
-nsd2 = read(R100, "external_nsd_run2.csv")
-nsd2 = nsd2[nsd2.method == "csd"].set_index("sid")
-for null, column in NULLS.items():
-    reliability("HCP retest, reference", null, ref[column].reindex(retest.index), retest[column])
-    reliability("NSD run 1 and run 2, CSD", null, nsd1[column], nsd2[column].reindex(nsd1.index))
+def reliability_rows(reference):
+    retest = read_scores(RUNS[100], "retest_rsi.csv").set_index("sid")
+    with_nsd = (FODNET_RUN / "external_nsd.csv").exists()  # the public scores leave out NSD
+    if with_nsd:
+        runs = read_scores(FODNET_RUN, "external_nsd.csv"), read_scores(RUNS[100], "external_nsd_run2.csv")
+        first, second = (table[table.method == "csd"].set_index("sid") for table in runs)
+    for null, column in NULLS.items():
+        yield reliability("HCP retest, reference", null, reference[column].reindex(retest.index), retest[column])
+        if with_nsd:
+            yield reliability("NSD run 1 and run 2, CSD", null, first[column], second[column].reindex(first.index))
 
-# 3. does the gain in ACC predict the gain in RSI across subjects?
-for n_train, classical, learned, variants in ((12, read(R12, "protocols.csv"), read(R12, "learned.csv"), ("path", "voxel")),
-                                              (100, read(R100, "protocols.csv"), read(F100, "learned.csv"), ("path", "voxel", "fodnet"))):
-    csd = classical[classical.method == "csd"]
-    for protocol in ("P1", "P2", "P3"):
-        base = csd[csd.protocol == protocol].set_index("sid")
+
+def gain_correlations(csd):
+    for n_train, run, variants in ((12, RUNS[12], ("path", "voxel")), (100, FODNET_RUN, ("path", "voxel", "fodnet"))):
+        learned = read_scores(run, "learned.csv")
+        for protocol in CORE:
+            base = csd[csd.protocol == protocol].set_index("sid")
+            for variant in variants:
+                scores = learned[(learned.protocol == protocol) & (learned.variant == variant)]
+                scores = scores.groupby("sid")[["acc", *NULLS.values()]].agg(seed_mean)
+                for null, column in NULLS.items():
+                    gain = (scores[["acc", column]] - base[["acc", column]].reindex(scores.index)).dropna().to_numpy()
+                    rho, p = spearmanr(*gain.T)
+                    rng = np.random.default_rng(SEED)
+                    boot = [spearmanr(*gain[rng.integers(0, len(gain), len(gain))].T)[0] for _ in range(2000)]
+                    low, high = np.percentile(boot, [2.5, 97.5])
+                    values = dict(n=len(gain), median=rho, p=p, ci_lo=low, ci_hi=high)
+                    yield row("ACC gain against RSI gain", variant, null, protocol, n_train, **values)
+
+
+def lengths(table, item, protocol, n_train=""):
+    """Median length and counts of the V1-V3 streamlines."""
+    scores = table.groupby("sid")[["length_median", "n_pairs", "n_valid"]].mean()
+    medians = dict(length_mm=scores.length_median.median(), n_pairs=scores.n_pairs.median())
+    values = dict(n=len(scores)) | medians | dict(n_valid=scores.n_valid.median())
+    return row("length and counts", item, protocol=protocol, n_train=n_train, **values)
+
+
+def length_rows(reference, control, csd):
+    yield lengths(reference.reset_index(), "reference", "REF")
+    yield lengths(control.reset_index(), "proximity bound", "REF")
+    sweeps = {n: read_scores(RUNS[n], "degradation.csv") for n in (12, 100)}
+    learned = {n: pd.concat([read_scores(RUNS[n], "learned.csv"), sweeps[n]]) for n in (12, 100)}
+    fodnet = read_scores(FODNET_RUN, "learned.csv").query("variant == 'fodnet'")
+    for n_train, table, variants in (
+        ("", pd.concat([csd, sweeps[12].query("method == 'csd'")]), ("csd",)),
+        (12, learned[12], ("voxel", "path")),
+        (100, pd.concat([learned[100], fodnet]), ("signal", "mlp", "fodnet", "voxel", "path")),
+    ):
         for variant in variants:
-            net = learned[(learned.protocol == protocol) & (learned.variant == variant)].groupby("sid")[["acc", *NULLS.values()]].agg(all_seeds)
-            for null, column in NULLS.items():
-                gain = pd.concat([net.acc - base.acc.reindex(net.index), net[column] - base[column].reindex(net.index)], axis=1).dropna()
-                rho, p = spearmanr(gain.iloc[:, 0], gain.iloc[:, 1])
-                rng = np.random.default_rng(2026)
-                boot = [spearmanr(*gain.to_numpy()[rng.integers(0, len(gain), len(gain))].T)[0] for _ in range(2000)]
-                add("ACC gain against RSI gain", variant, null=null, protocol=protocol, n_train=n_train, n=len(gain), median=rho, p=p,
-                    ci_lo=np.percentile(boot, 2.5), ci_hi=np.percentile(boot, 97.5))
+            for protocol in CORE + ["D12"]:
+                chosen = table[(table.protocol == protocol) & (table.variant == variant)]
+                if len(chosen):
+                    yield lengths(chosen, variant, protocol, n_train)
 
-# 4. streamline length and counts
-classical, learned = read(R12, "protocols.csv"), read(R12, "learned.csv")
-for method, item in (("msmt_csd", "reference"), ("proximity", "proximity bound")):
-    f = h1[h1.method == method]
-    add("length and counts", item, protocol="REF", n=len(f), length_mm=f.length_median.median(), n_pairs=f.n_pairs.median(), n_valid=f.n_valid.median())
-runs = [("csd", "", pd.concat([classical, read(R12, "degradation.csv")]).query("method == 'csd'"), ("csd",)),
-        ("net", 12, pd.concat([learned, read(R12, "degradation.csv")]), ("voxel", "path")),
-        ("net", 100, pd.concat([read(R100, "learned.csv"), read(R100, "degradation.csv"), read(F100, "learned.csv").query("variant == 'fodnet'")]), ("signal", "mlp", "fodnet", "voxel", "path"))]
-for _, n_train, scores, variants in runs:
-    for variant in variants:
-        for protocol in ("P1", "P2", "P3", "D12"):
-            f = scores[(scores.protocol == protocol) & (scores.variant == variant)].groupby("sid")[["length_median", "n_pairs", "n_valid"]].mean()
-            if len(f):
-                add("length and counts", variant, protocol=protocol, n_train=n_train, n=len(f), length_mm=f.length_median.median(), n_pairs=f.n_pairs.median(), n_valid=f.n_valid.median())
 
-out = pd.DataFrame(rows)
-out.to_csv(os.path.join(OUT, "reliability_and_links.csv"), index=False)
-with pd.option_context("display.width", 230, "display.max_rows", 200, "display.max_columns", 40):
-    for part, f in out.groupby("part", sort=False):
-        print("\n##", part)
-        print(f.drop(columns="part").dropna(axis=1, how="all").round(4).to_string(index=False))
+def main():
+    table = read_scores(RUNS[12], "h1_reference.csv")
+    reference, control = (table[table.method == name].set_index("sid") for name in ("msmt_csd", "proximity"))
+    csd = read_scores(RUNS[12], "protocols.csv").query("method == 'csd'")
+    rows = proximity_tests(reference, control) + list(reliability_rows(reference))
+    rows += [*gain_correlations(csd), *length_rows(reference, control, csd)]
+    write_results(pd.DataFrame(rows), "reliability_and_links.csv")
+
+
+if __name__ == "__main__":
+    main()

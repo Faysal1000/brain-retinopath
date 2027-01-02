@@ -1,202 +1,202 @@
-"""What do the two nulls of the RSI give to tractograms without directional information?
+"""Tractograms without directional information, scored with both nulls, and their distance from the methods.
 
-Fiber directions that carry no information are tracked in every test subject with the seeds, tracker, tissue maps, endpoint
-assignment and scoring of the paper. The tractograms are scored with both nulls (surrogates matched by straight-line distance or by
-distance along the white surface).
+  run     tracks and scores every test subject, in outputs/analyses/uninformative_tracking/
+  stats   uninformative_tracking.csv; also needs the scores of the main runs (RESULTS_ROOT)
 
-Tracked fODFs, five realizations each, pooled within a subject before scoring:
-  random         one lobe per white-matter voxel in an independent, uniformly random direction
-  noprior        no preferred direction (isotropic; a 2% order-2 term only gives each streamline a starting direction)
-  normal         lobe along the inward surface normal within 5 mm of the white surface, no preferred direction elsewhere
-  smooth         the lobes of `random`, in random directions that vary smoothly in space
-Not tracked:
-  near_straight  the proximity-only bound: each seed vertex joined to a vertex of another area, p ~ exp(-straight-line distance / 5 mm)
-  near_surface   the same with the distance along the white surface
-
-No diffusion data are needed: six small files per subject (white and pial surfaces, FreeSurfer segmentation, brain mask for the
-image grid; about 3.5 MB) and the pRF results.
-
-Usage:  python uninformative_tracking.py download | run SHARD N_SHARDS
-RETINO_CONFIG: config file (default: config.yaml of the repository). RETINO_SUBJECTS: subjects.json with the test list.
-TRACKING_OUT: folder of the per-subject results. The statistics are made by uninformative_tracking_stats.py.
+Run: python analyses/uninformative_tracking.py run | stats
 """
+
 import json
-import os
-import shutil
 import sys
-import time
+from functools import partial
 
 import numpy as np
+import pandas as pd
 from scipy.ndimage import gaussian_filter
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.environ.get("RETINO_REPO", os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(REPO, "src"))
-from retinopath.core import load_config  # noqa: E402
+from common import FODNET_RUN, N_BOOT, NULLS, RESULTS, RUNS, Subject, Tract
+from common import read_scores, run_all, seed_mean, surrogate_errors, subject_list
+from common import write_results
+from retinopath import metrics, stats
+from retinopath.core import save_json
+from retinopath.pipeline import proximity_tract
+from retinopath.recon import sh_matrix
+from retinopath.track import area_pairs, endpoints, make_seeds, run_tracking
 
-cfg = load_config(False, os.environ.get("RETINO_CONFIG"))
-OUT = os.environ.get("TRACKING_OUT", os.path.join(HERE, "uninformative_tracking"))
-SUBJECTS = os.environ.get("RETINO_SUBJECTS", os.path.join(REPO, "outputs", "subjects.json"))
-TRACKED, REALIZATIONS = ("random", "noprior", "normal", "smooth"), 5
-SMOOTHING = 3.0  # SD (voxels of 1.25 mm) of the Gaussian that smooths the random directions
+STORE = RESULTS / "uninformative_tracking"
+TRACKED, REALIZATIONS = {"random": 0, "noprior": 1, "smooth": 3}, 5  # index of the random numbers
+SMOOTHING = 3.0  # SD of the Gaussian that smooths the random directions (voxels of 1.25 mm)
 BINS = ((0, 5), (5, 10), (10, 15), (15, 40))  # straight-line distance between the two ends (mm)
 FEWER = 5  # surrogates in the check with fewer surrogates per streamline
-
-
-def files(sid):
-    base = f"HCP_1200/{sid}/T1w/"
-    return [base + "aparc+aseg.nii.gz", base + "Diffusion/nodif_brain_mask.nii.gz"] + [
-        f"{base}fsaverage_LR32k/{sid}.{h}.{s}_MSMAll.32k_fs_LR.surf.gii" for h in "LR" for s in ("white", "pial")]
-
-
-def download(subjects):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from retinopath.download import HCP_BUCKET, hcp_client, s3_get
-
-    s3 = hcp_client(cfg)
-    jobs = [key for sid in subjects for key in files(sid)]
-    with ThreadPoolExecutor(24) as pool:
-        sizes = list(pool.map(lambda key: s3_get(s3, HCP_BUCKET, key, cfg.P.hcp / key)[1], jobs))
-    print(f"{len(jobs)} files, {sum(sizes) / 1e9:.2f} GB")
-
-
-def anatomy(sid):
-    from retinopath.subject import build_anat, subject_dir
-
-    folder = subject_dir(cfg, sid)
-    grid = folder / "Grid"  # build_anat reads only the grid of the diffusion image; the brain mask has the same grid
-    grid.mkdir(exist_ok=True)
-    if not (grid / "data.nii.gz").exists():
-        shutil.copy(folder / "Diffusion" / "nodif_brain_mask.nii.gz", grid / "data.nii.gz")
-    return build_anat(cfg, sid, dwi_kind="Grid")
+MINIMUM = 20  # streamlines needed for an RSI
 
 
 def lobe(directions, orders=8, smoothing=0.01):
     """SH coefficients (n, 45) of a symmetric lobe along each unit vector."""
-    from retinopath.recon import sh_matrix
-
-    degree = np.concatenate([[l] * (2 * l + 1) for l in range(0, 9, 2)])
+    degree = np.concatenate([[order] * (2 * order + 1) for order in range(0, 9, 2)])
     weights = np.where(degree <= orders, np.exp(-smoothing * degree * (degree + 1)), 0)
     return sh_matrix(directions, 8) * weights
 
 
-def field(kind, anat, rng):
-    mask = anat["pve"][0] > cfg.wm_mask_thr
+def orientations(kind, subject, rng):
+    """fODFs with random, smooth random or no preferred directions."""
+    anat = subject.anat
+    mask = anat["pve"][0] > subject.cfg.wm_mask_thr
     sh = np.zeros((45,) + mask.shape, np.float32)
     if kind == "smooth":
-        u = np.stack([gaussian_filter(rng.normal(size=mask.shape), SMOOTHING)[mask] for _ in range(3)], 1)
+        directions = [gaussian_filter(rng.normal(size=mask.shape), SMOOTHING)[mask] for _ in range(3)]
+        directions = np.stack(directions, 1)
     else:
-        u = rng.normal(size=(int(mask.sum()), 3))
-    u /= np.linalg.norm(u, axis=1, keepdims=True)
+        directions = rng.normal(size=(int(mask.sum()), 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
     if kind in ("random", "smooth"):
-        sh[:, mask] = lobe(u).T
+        sh[:, mask] = lobe(directions).T
         return sh
-    flat = 0.02 * lobe(u, orders=2)
+    flat = 0.02 * lobe(directions, orders=2)
     flat[:, 0] = 1 / (2 * np.sqrt(np.pi))
     sh[:, mask] = flat.T
-    if kind == "normal":
-        near = mask & (np.linalg.norm(anat["normal_field"], axis=0) > 0.5)
-        sh[:, near] = lobe(anat["normal_field"][:, near].T).T
     return sh
 
 
-def tracked(kind, anat, seeds, sid):
-    """V1-V3 streamlines of all realizations: lower-area end, higher-area end, pair code, length (mm)."""
-    from retinopath.track import area_pairs, endpoints, run_tracking
-
-    index, parts = TRACKED.index(kind), []
-    for r in range(REALIZATIONS):
-        sh = field(kind, anat, np.random.default_rng([cfg.seed, index, r, int(sid)]))
-        lines = run_tracking(sh, anat["affine"], anat["pve"], seeds, cfg, cfg.seed + 100 * r + 1000 * index, 1, "pft")
-        ends = endpoints(lines, anat, cfg)
+def tracked(kind, subject, realizations=REALIZATIONS):
+    """V1-V3 streamlines of all realizations: lower-area end, higher-area end, area pair, length (mm)."""
+    cfg, anat, index, parts = subject.cfg, subject.anat, TRACKED[kind], []
+    seeds, _ = make_seeds(anat, cfg, cfg.seed)
+    for number in range(realizations):
+        sh = orientations(kind, subject, np.random.default_rng([cfg.seed, index, number, int(subject.sid)]))
+        seed = cfg.seed + 100 * number + 1000 * index
+        ends = endpoints(run_tracking(sh, anat["affine"], anat["pve"], seeds, cfg, seed, 1, "pft"), anat, cfg)
         lower, higher, pair, keep = area_pairs(ends, anat)
         parts.append((lower, higher, pair, ends["length"][keep]))
-    return [np.concatenate(x) for x in zip(*parts)]
+    return [np.concatenate(part) for part in zip(*parts)]
 
 
-def near_surface(anat, graph, scale=5.0, reach=30.0):
-    """The proximity-only bound with partners drawn by the distance along the surface."""
-    rng = np.random.default_rng(cfg.seed)
-    roi = graph.roi
-    distance = graph.table(roi, roi)
-    allowed = (anat["area"][roi][:, None] != anat["area"][roi]) & (anat["hemi"][roi][:, None] == anat["hemi"][roi]) & (distance <= reach)
+def near_surface(subject, scale=5.0, reach=30.0):
+    """The proximity-only control with partners drawn by distance along the surface."""
+    anat, count, rng = subject.anat, subject.cfg.seeds_per_vertex, np.random.default_rng(subject.cfg.seed)
+    roi = subject.graph.roi
+    area, hemi = anat["area"][roi], anat["hemi"][roi]
+    distance = subject.graph.table(roi, roi)
+    allowed = (area[:, None] != area) & (hemi[:, None] == hemi) & (distance <= reach)
     first, second = [], []
     for row, vertex in enumerate(roi):
         candidates = np.flatnonzero(allowed[row])
         if len(candidates):
             weights = np.exp(-distance[row, candidates] / scale)
-            first += [vertex] * cfg.seeds_per_vertex
-            second += list(roi[rng.choice(candidates, cfg.seeds_per_vertex, p=weights / weights.sum())])
+            first += [vertex] * count
+            second += list(roi[rng.choice(candidates, count, p=weights / weights.sum())])
     first, second = np.array(first, int), np.array(second, int)
     swap = anat["area"][first] > anat["area"][second]
     lower, higher = np.where(swap, second, first), np.where(swap, first, second)
-    return lower, higher, anat["area"][lower] * 10 + anat["area"][higher], np.linalg.norm(anat["verts"][lower] - anat["verts"][higher], axis=1)
+    length = np.linalg.norm(anat["verts"][lower] - anat["verts"][higher], axis=1)
+    return lower, higher, anat["area"][lower] * 10 + anat["area"][higher], length
 
 
-def score(anat, key, graph, lower, higher, pair, length):
-    """For each null and subset: number of scored streamlines, median endpoint error and median surrogate error (deg)."""
-    from retinopath import metrics as M
+def control(kind, subject, realizations=REALIZATIONS):
+    if kind == "near_surface":
+        return near_surface(subject)
+    if kind == "near_straight":
+        tract = proximity_tract(subject.anat, subject.cfg)
+        return [tract[name] for name in ("a", "b", "pair", "length")]
+    return tracked(kind, subject, realizations)
 
-    valid = key["valid"][lower] & key["valid"][higher]
-    out = dict(n_pairs=int(len(lower)), n_valid=int(valid.sum()), cells={})
-    if not valid.any():
+
+def score(subject, ends):
+    """Per null and subset: scored streamlines, median endpoint error and median surrogate error (deg)."""
+    tract = Tract(subject, *ends)
+    out = dict(n_pairs=len(ends[0]), n_valid=len(tract.a), cells={})
+    if not len(tract.a):
         return out
-    a, b, pair, length = lower[valid], higher[valid], pair[valid], length[valid]
-    error = M.endpoint_error(key, a, b)[0]
-    distance = np.linalg.norm(anat["verts"][a] - anat["verts"][b], axis=1)
-    out["length_valid"] = float(np.median(length))
-    for surrogates in (cfg.n_null, FEWER):
-        settings = cfg.__class__({**cfg, "n_null": surrogates})
-        rng = np.random.default_rng(cfg.seed)  # one generator for both nulls, straight-line first, as in metrics.retinotopic_scores
-        null = {name: M.null_error(anat, key, a, b, settings, rng, g)[0] for name, g in (("straight", None), ("geodesic", graph))}
-        full = {name: np.isfinite(x).all(1) for name, x in null.items()}
-        both = full["straight"] & full["geodesic"]
-        tag = "" if surrogates == cfg.n_null else f"_k{surrogates}"
-        for name, x in null.items():
+    verts = subject.anat["verts"]
+    distance = np.linalg.norm(verts[tract.a] - verts[tract.b], axis=1)
+    out["length_valid"] = float(np.median(tract.length))
+    for count, tag in ((subject.cfg.n_null, ""), (FEWER, f"_k{FEWER}")):
+        nulls = surrogate_errors(subject, tract, cfg=type(subject.cfg)({**subject.cfg, "n_null": count}))
+        full = {name: np.isfinite(null).all(1) for name, null in nulls.items()}
+        for name, null in nulls.items():
             subsets = {"all": full[name]}
             if not tag:
-                subsets.update({"both": both, **{M.PAIRS[code]: full[name] & (pair == code) for code in M.PAIRS}})
-                subsets.update({f"{low}-{high}": full[name] & (distance >= low) & (distance < high) for low, high in BINS})
+                subsets["both"] = full["straight"] & full["geodesic"]
+                subsets |= {pair: full[name] & (tract.pair == code) for code, pair in metrics.PAIRS.items()}
+                subsets |= {f"{a}-{b}": full[name] & (distance >= a) & (distance < b) for a, b in BINS}
             for subset, chosen in subsets.items():
-                n = int(chosen.sum())
-                out["cells"][f"{name}{tag}|{subset}"] = [n, float(np.median(error[chosen])), float(np.median(x[chosen]))] if n else [0, None, None]
+                medians = [float(np.median(x[chosen])) if chosen.any() else None for x in (tract.error, null)]
+                out["cells"][f"{name}{tag}|{subset}"] = [int(chosen.sum()), *medians]
     return out
 
 
-def run(subjects):
-    from retinopath import metrics as M
-    from retinopath.pipeline import proximity_tract
-    from retinopath.track import make_seeds
+def run(sid):
+    path = STORE / f"{sid}.json"
+    if not path.exists():
+        subject = Subject(sid)
+        kinds = (*TRACKED, "near_straight", "near_surface")
+        save_json([dict(sid=sid, control=kind) | score(subject, control(kind, subject)) for kind in kinds], path)
 
-    os.makedirs(OUT, exist_ok=True)
-    for sid in subjects:
-        path = os.path.join(OUT, f"{sid}.json")
-        if os.path.exists(path):
-            continue
-        start = time.time()
-        anat = anatomy(sid)
-        graph, key = M.Geodesic(anat), M.get_key(anat, cfg)
-        seeds, _ = make_seeds(anat, cfg, cfg.seed)
-        rows = []
-        for kind in TRACKED + ("near_straight", "near_surface"):
-            if kind in TRACKED:
-                tract = tracked(kind, anat, seeds, sid)
-            elif kind == "near_straight":
-                bound = proximity_tract(anat, cfg)
-                tract = [bound["a"], bound["b"], bound["pair"], bound["length"]]
-            else:
-                tract = near_surface(anat, graph)
-            rows.append(dict(sid=sid, control=kind, **score(anat, key, graph, *tract)))
-        with open(path + ".tmp", "w") as f:
-            json.dump(rows, f)
-        os.replace(path + ".tmp", path)
-        print(sid, f"{time.time() - start:.0f}s", flush=True)
+
+def method_scores(metric):
+    """Scores of the reference, CSD and the networks on P3, seeds averaged."""
+    reference, classical = read_scores(RUNS[12], "h1_reference.csv"), read_scores(RUNS[12], "protocols.csv")
+    out = {
+        "reference": reference[reference.method == "msmt_csd"].set_index("sid")[metric],
+        "CSD P3": classical[(classical.method == "csd") & (classical.protocol == "P3")].set_index("sid")[metric],
+    }
+    for n_train, run_folder, variants in (
+        (12, RUNS[12], ("path", "voxel")),
+        (100, RUNS[100], ("path", "voxel")),
+        (100, FODNET_RUN, ("fodnet",)),
+    ):
+        learned = read_scores(run_folder, "learned.csv").query("protocol == 'P3'")
+        for variant in variants:
+            scores = learned[learned.variant == variant].groupby("sid")[metric].agg(seed_mean)
+            out[f"{variant} {n_train} P3"] = scores
+    return out
+
+
+def group_row(part, control, null, subset, item, first, second=None):
+    values = first.dropna()
+    if second is not None:
+        values = pd.concat([first, second], axis=1, join="inner").dropna()
+        values, second = values.iloc[:, 0], values.iloc[:, 1].to_numpy(float)
+    values = values.to_numpy(float)
+    q1, q3 = np.percentile(values, [25, 75]) if len(values) else (np.nan, np.nan)
+    labels = dict(part=part, control=control, null=null, subset=subset, item=item, q1=q1, q3=q3)
+    return labels | stats.paired_test(values, second, n_boot=N_BOOT)
+
+
+def group_rows():
+    records = [record for path in sorted(STORE.glob("[0-9]*.json")) for record in json.loads(path.read_text())]
+    cells = [
+        dict(control=r["control"], cell=cell, sid=int(r["sid"]), n_valid=r["n_valid"], n=n, error=error, null=null)
+        for r in records
+        for cell, (n, error, null) in r["cells"].items()
+    ]
+    cells = pd.DataFrame(cells).set_index(["control", "cell", "sid"])
+    cells["share"] = cells.n / cells.n_valid
+    cells["rsi"] = (1 - cells.error / cells.null).where(cells.n >= MINIMUM)
+    rsi, label = cells.rsi.unstack("sid"), {"straight": "straight-line", "geodesic": "geodesic"}
+    methods = {name: method_scores(NULLS[label[name]]) for name in label}
+    for name in dict.fromkeys(r["control"] for r in records):
+        for cell, one in cells.loc[name].groupby("cell", sort=False):
+            one = one.droplevel("cell")
+            null, subset = cell.split("|")
+            null, few = label[null.split("_")[0]], "_k5" if null.endswith("_k5") else ""
+            yield group_row("RSI", name, null, subset + few, "RSI", one.rsi)
+            if subset == "all":
+                yield group_row("scored share", name, null, subset + few, "scored / valid streamlines", one.share)
+        for null, scores in methods.items() if name in ("random", "smooth", "noprior") else ():
+            for method, values in scores.items():
+                control_rsi = rsi.loc[(name, f"{null}|all")]
+                yield group_row("method minus control", name, label[null], "all", method, values, control_rsi)
+        length = pd.Series({int(r["sid"]): r.get("length_valid") for r in records if r["control"] == name}, dtype=float)
+        yield group_row("valid streamlines", name, "", "all", "streamline length (mm)", length)
+    for null, scores in methods.items():
+        for method, values in scores.items():
+            yield group_row("RSI of the methods", "", label[null], "all", method, values)
 
 
 if __name__ == "__main__":
-    test = [str(s) for s in json.load(open(SUBJECTS))["test"]]
-    if sys.argv[1] == "download":
-        download(test)
-    else:
-        run(test[int(sys.argv[2])::int(sys.argv[3])])
+    steps = {
+        "run": partial(run_all, run, subject_list()),
+        "stats": lambda: write_results(pd.DataFrame(group_rows()), "uninformative_tracking.csv"),
+    }
+    steps[sys.argv[1]]()

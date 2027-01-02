@@ -35,7 +35,7 @@ def load_config(dev_mode, path=None):
     cfg["P"] = Cfg({key: (ROOT / value) for key, value in cfg.paths.items()})
     for key in ("data", "hcp", "osf", "nsd", "cache", "out"):
         cfg.P[key].mkdir(parents=True, exist_ok=True)
-    if dev_mode:  # DEV runs use their own cache/dev and outputs/dev folders
+    if dev_mode:
         cfg.P["cache"] = cfg.P.cache / "dev"
         cfg.P["out"] = cfg.P.out / "dev"
         cfg.P.cache.mkdir(exist_ok=True)
@@ -63,8 +63,9 @@ CACHED_KEYS = (
 
 def check_cache_settings(cfg):
     """Record CACHED_KEYS in cache/settings.json; raise if the cache holds crops made with other values.
-    A key missing from an older file does not count as a change, nor does a protocol added to or removed from
-    `protocols` (its files are named after it); changing an existing protocol does."""
+
+    Adding or removing a protocol is no change; editing an existing one is.
+    """
     setting = lambda key: cfg[key] if "." not in key else cfg[key.split(".")[0]][key.split(".")[1]]
     signature = json.dumps({key: setting(key) for key in CACHED_KEYS}, sort_keys=True, default=str)
     path = cfg.P.cache / "settings.json"
@@ -89,7 +90,7 @@ def check_cache_settings(cfg):
 
 
 def get_device():
-    """CUDA, else MPS, else CPU. oneDNN CPU kernels are off on Linux aarch64 (they fail on large 3D inputs)."""
+    """CUDA, else MPS, else CPU. oneDNN is off on Linux aarch64, where it fails on large 3D inputs."""
     import platform, torch
 
     if platform.system() == "Linux" and platform.machine() == "aarch64":
@@ -111,13 +112,13 @@ def seed_all(seed):
 
 
 def n_jobs(cfg):
-    """CPU workers from cfg.n_jobs; negative values count back from all cores (-1 = all, -2 = all but one)."""
+    """CPU workers from cfg.n_jobs; negative values count back from all cores (-1 = all)."""
     requested = cfg.n_jobs
     return max(1, (os.cpu_count() or 2) + 1 + requested) if requested < 0 else requested
 
 
 class Timer:
-    """with Timer(cfg, "02_preprocessing"): ... appends the stage's hours to outputs/run_log.csv."""
+    """Context manager that appends a stage's hours to outputs/run_log.csv."""
 
     def __init__(self, cfg, stage):
         self.stage, self.log = stage, cfg.P.out / "run_log.csv"
@@ -142,7 +143,7 @@ class Timer:
 
 
 def atomic(path, write):
-    """write(tmp) fills a temporary file that is then renamed onto `path`, so `path` is never left partial."""
+    """Call write(tmp), then rename that file onto `path`, so `path` is never left partial."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".tmp{os.getpid()}_{path.name}")

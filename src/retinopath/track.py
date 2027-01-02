@@ -1,5 +1,7 @@
-"""Tractography seeded under V1-V3 (particle filtering by default, plain probabilistic as a comparison) and mapping of
-streamline ends to cortical vertices."""
+"""Tractography seeded under V1-V3 and mapping of streamline ends to cortical vertices.
+
+python -m retinopath.track in.npz out.npz runs the probabilistic tracker as a child process (used on macOS).
+"""
 
 import json, subprocess, sys, tempfile
 import numpy as np
@@ -10,7 +12,7 @@ from .recon import tracking_sphere
 
 
 def make_seeds(anat, cfg, seed=0):
-    """Seeds just below the white surface of V1, V2 and V3 (world mm) and the vertex each one came from."""
+    """Seeds just below the white surface of V1-V3 (world mm) and the vertex of each."""
     tracking = cfg.tracking
     rng = np.random.default_rng(seed)
     seed_vertices = np.flatnonzero(anat["area"] > 0).repeat(cfg.seeds_per_vertex)
@@ -23,11 +25,10 @@ def make_seeds(anat, cfg, seed=0):
 
 
 def run_tracking(sh, affine, pve, seeds, cfg, seed=0, threads=1, tracker="pft"):
-    """sh: (n_coef, X, Y, Z) fODF; pve: (3, X, Y, Z) on the same grid. Returns (n, 3) streamlines in mm.
-    tracker: pft (particle filtering) or prob (local probabilistic), same seeds and settings."""
+    """Streamlines (mm) from fODF SH and tissue fractions on one grid; tracker: 'pft' or 'prob'."""
     settings = dict(cfg.tracking)
     if tracker == "prob" and sys.platform == "darwin":
-        # separate process without torch (two OpenMP runtimes crash dipy's threaded tracker on macOS)
+        # separate process without torch: two OpenMP runtimes crash dipy's threaded tracker on macOS
         with tempfile.TemporaryDirectory() as folder:
             np.savez(
                 f"{folder}/in.npz",
@@ -84,8 +85,7 @@ def _track(sh, affine, pve, seeds, settings, seed, threads, tracker):
 
 
 def endpoints(streamlines, anat, cfg):
-    """For every streamline: nearest white-surface vertex of each end (index into anat arrays, -1 if farther than
-    the tolerance) and its length in mm."""
+    """Nearest white-surface vertex of each streamline end (-1 if too far) and the length (mm)."""
     if not len(streamlines):
         empty = np.zeros(0, int)
         return dict(v0=empty, v1=empty, length=np.zeros(0, np.float32))
@@ -100,8 +100,7 @@ def endpoints(streamlines, anat, cfg):
 
 
 def area_pairs(ends, anat):
-    """Keep streamlines whose ends lie in two different areas among V1, V2, V3 of the same hemisphere.
-    Returns vertex indices a (lower area), b (higher area) and the pair code 12, 23 or 13."""
+    """Streamlines joining two of V1, V2, V3 in one hemisphere: lower-area end, higher-area end, pair code, index."""
     on_cortex = (ends["v0"] >= 0) & (ends["v1"] >= 0)
     first, second = ends["v0"][on_cortex], ends["v1"][on_cortex]
     area_first, area_second = anat["area"][first], anat["area"][second]
@@ -123,7 +122,7 @@ def area_pairs(ends, anat):
 
 
 def density_map(streamlines, affine, shape):
-    """Streamline count per voxel (each streamline counted once per voxel)."""
+    """Streamlines per voxel, each counted once per voxel."""
     import nibabel as nib
 
     density = np.zeros(shape, np.float32)
@@ -135,7 +134,7 @@ def density_map(streamlines, affine, shape):
     return density
 
 
-if __name__ == "__main__":  # python -m retinopath.track in.npz out.npz (see run_tracking)
+if __name__ == "__main__":
     z = np.load(sys.argv[1])
     streamlines = _track(
         z["sh"],

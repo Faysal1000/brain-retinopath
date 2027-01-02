@@ -1,5 +1,7 @@
-"""Natural Scenes Dataset (NSD) crops: the same `anat` dictionary and diffusion crop as subject.py, on a 1.25 mm grid,
-from NSD diffusion, FreeSurfer surfaces, pRF maps and hand-drawn V1-V3 labels. Research use only, no redistribution."""
+"""Natural Scenes Dataset crops with the same `anat` dictionary and diffusion crop as subject.py, on a 1.25 mm grid.
+
+Research use only, no redistribution.
+"""
 
 import nibabel as nib
 import numpy as np
@@ -39,7 +41,7 @@ def nsd_keys(sid, run=1):
 
 
 def bridge_file(cfg, hemi):
-    """HCP's standard sphere that places the fsLR 32k mesh on the fsaverage sphere (downloaded once, about 0.7 MB)."""
+    """HCP sphere that places the fsLR 32k mesh on the fsaverage sphere (downloaded once)."""
     return http_get(
         BRIDGE.format(h=hemi),
         cfg.P.osf / "fsaverage_bridge" / f"fs_LR-deformed_to-fsaverage.{hemi}.sphere.32k_fs_LR.surf.gii",
@@ -47,7 +49,7 @@ def bridge_file(cfg, hemi):
 
 
 def template_prf(cfg, sid, hemi):
-    """HCP group-average retinotopy on this subject's vertices via the fsaverage sphere. Returns {ang, ecc, r2}."""
+    """HCP group-average retinotopy {ang, ecc, r2} on an NSD subject's vertices."""
     from .subject import load_prf
 
     sphere = nib.freesurfer.read_geometry(cfg.P.nsd / f"nsddata/freesurfer/{sid}/surf/{FS[hemi]}.sphere.reg")[0]
@@ -67,7 +69,7 @@ def _mgz(cfg, sid, hemi, name):
 
 
 def build_anat(cfg, sid, run=1):
-    """subject.build_anat for NSD (one pRF fit; fits 1 and 2 NaN) plus tpl_* keys; vertices outside the box dropped."""
+    """subject.build_anat for NSD: one pRF fit (split halves are NaN), group-average tpl_* keys, box vertices only."""
     hemis = "".join(cfg.hemis)
     folder = cfg.P.nsd / f"nsddata_diffusion/ppdata/{sid}/run_{run}"
     image = nib.load(folder / "dwi/dwi.nii.gz")
@@ -100,9 +102,7 @@ def build_anat(cfg, sid, run=1):
         dorsal.append(np.isin(labels, [2, 4, 6]))
         for quantity, name in (("ang", "prfangle"), ("ecc", "prfeccentricity"), ("r2", "prfR2")):
             values = _mgz(cfg, sid, hemi, name).astype(np.float32)
-            prf[quantity].append(
-                np.stack([values, np.full_like(values, np.nan), np.full_like(values, np.nan)], 1)
-            )  # no split-half fits in NSD
+            prf[quantity].append(np.stack([values, np.full_like(values, np.nan), np.full_like(values, np.nan)], 1))
     vertices, normals, hemi_index, areas, dorsal = (
         np.concatenate(parts) for parts in (vertices, normals, hemi_index, areas, dorsal)
     )
@@ -112,19 +112,17 @@ def build_anat(cfg, sid, run=1):
     lower, upper = crop_box(vertices[areas > 0], image.affine, image.shape, cfg.crop_margin_mm)
     shape_fine = tuple(int(length) for length in upper - lower)
     affine_fine = shifted_affine(image.affine, lower)
-    _, affine = resample(
-        np.zeros(shape_fine, np.float32), affine_fine, cfg.ref_voxel, lowpass=False
-    )  # 1.25 mm grid, same box
+    _, affine = resample(np.zeros(shape_fine, np.float32), affine_fine, cfg.ref_voxel, lowpass=False)
     shape = tuple(max(2, int(round(length * abs(affine_fine[0, 0]) / cfg.ref_voxel))) for length in shape_fine)
     pve, sdist = tissue_maps(nib.load(cfg.P.nsd / f"nsddata/ppdata/{sid}/anat/aseg_0pt8.nii.gz"), affine, shape)
     to_voxel = np.linalg.inv(affine)
     vertices_voxel = nib.affines.apply_affine(to_voxel, vertices)
-    inside = np.all((vertices_voxel > -1) & (vertices_voxel < np.array(shape)), axis=1)  # only vertices inside the box
+    inside = np.all((vertices_voxel > -1) & (vertices_voxel < np.array(shape)), axis=1)
     rotation = to_voxel[:3, :3] * np.abs(np.diag(affine)[:3])
     new_index = np.full(len(vertices), -1)
     new_index[inside] = np.arange(inside.sum())
     faces = new_index[faces]
-    faces = faces[(faces >= 0).all(1)]  # mesh inside the box
+    faces = faces[(faces >= 0).all(1)]
     anat = dict(
         sid=str(sid),
         affine=affine.astype(np.float32),
@@ -156,7 +154,7 @@ def build_anat(cfg, sid, run=1):
 
 
 def load_dwi_crop(cfg, sid, anat, run=1):
-    """Diffusion crop from 0.8 mm to 1.25 mm without low-pass (acquired at 1.5 mm); b-values rounded to 500."""
+    """Diffusion crop resampled from 0.8 to 1.25 mm without low-pass (acquired at 1.5 mm); b rounded to 500."""
     folder = cfg.P.nsd / f"nsddata_diffusion/ppdata/{sid}/run_{run}/dwi"
     start, shape = anat["start"], anat["shape08"]
     slices = tuple(slice(int(offset), int(offset + size)) for offset, size in zip(start, shape))

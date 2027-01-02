@@ -16,7 +16,7 @@ def n_coef(order):
 
 
 def sh_matrix(dirs, order):
-    """(n_dirs, n_coef) matrix evaluating a real even SH series at unit vectors `dirs`."""
+    """(n_dirs, n_coef) matrix of the real even SH basis at unit vectors `dirs`."""
     sphere = Sphere(xyz=np.asarray(dirs, float))
     return shm.real_sh_descoteaux(order, sphere.theta, sphere.phi, legacy=True)[0].astype(np.float32)
 
@@ -34,7 +34,7 @@ def max_order(n_dirs, cap=8):
 
 
 def signal_sh(dwi, bvals, bvecs, shells, order=4, smoothing=0.006):
-    """Per-shell SH coefficients of the b0-normalised signal: (len(shells)*n_coef, X, Y, Z). Missing shells = 0."""
+    """Per-shell SH of the b0-normalized signal, (len(shells) * n_coef, X, Y, Z); missing shells are 0."""
     b0 = dwi[..., bvals == 0].mean(-1)
     b0_floor = np.maximum(b0, 1e-3)
     per_shell = n_coef(order)
@@ -63,7 +63,7 @@ def _chunks(mask, count):
 
 
 def _fit_parallel(model, data, mask, jobs, attr="shm_coeff"):
-    """Fit `model` on masked voxels in parallel; returns (n_coef, X, Y, Z) float32."""
+    """Fit `model` on the masked voxels in parallel; returns (n_coef, X, Y, Z)."""
     voxels = data.reshape(-1, data.shape[-1])
 
     def run(indices):
@@ -80,8 +80,10 @@ def _fit_parallel(model, data, mask, jobs, attr="shm_coeff"):
 
 
 def _top_fa(protocol, gtab, wm, count=300):
-    """Flat indices of the n highest-FA voxels with wm > 0.95 (single-fibre voxels for response functions)."""
-    lowest_shell = gtab.bvals <= max(1500, gtab.bvals[~gtab.b0s_mask].min() + 100)  # tensor fit on the lowest shell
+    """Flat indices of the highest-FA voxels with wm > 0.95, used for response functions."""
+    lowest_shell = gtab.bvals <= max(
+        1500, gtab.bvals[~gtab.b0s_mask].min() + 100
+    )  # tensor fit on the shells up to b = 1500, or on the lowest one
     low_gtab = gradient_table(gtab.bvals[lowest_shell], bvecs=gtab.bvecs[lowest_shell], b0_threshold=50)
     candidates = np.flatnonzero((wm > 0.95).ravel())
     tensor_fit = TensorModel(low_gtab).fit(
@@ -90,8 +92,11 @@ def _top_fa(protocol, gtab, wm, count=300):
     return candidates[np.argsort(tensor_fit.fa)[-min(count, len(candidates)) :]]
 
 
-def fit_csd(protocol, mask, jobs=1, order=None):
-    """Single-shell CSD on the highest b-value shell. Returns white-matter fODF SH (n_coef(order), X, Y, Z)."""
+def fit_csd(protocol, mask, jobs=1, order=None, **constraint):
+    """Single-shell CSD on the highest b-value shell; returns (n_coef, X, Y, Z).
+
+    constraint: lambda_ (weight) and tau (threshold) of DIPY's non-negativity constraint, 1 and 0.1 by default.
+    """
     bvalues = protocol["bvals"]
     keep = (bvalues == 0) | (bvalues == bvalues.max())
     top_shell = dict(protocol, dwi=protocol["dwi"][..., keep], bvals=bvalues[keep], bvecs=protocol["bvecs"][keep])
@@ -105,16 +110,15 @@ def fit_csd(protocol, mask, jobs=1, order=None):
         signals[:, gtab.b0s_mask].mean(),
     )
     return _fit_parallel(
-        ConstrainedSphericalDeconvModel(gtab, response, sh_order_max=order), top_shell["dwi"], mask, jobs
+        ConstrainedSphericalDeconvModel(gtab, response, sh_order_max=order, **constraint), top_shell["dwi"], mask, jobs
     )
 
 
 def solve_qp_batch(X, C, S, iters=1000, rho=None, device="cpu"):
-    """Batched ADMM for min ||X x - s||^2 subject to C x >= 0, one problem per row of S. Returns (n, n_params).
+    """ADMM for min ||X x - s||^2 subject to C x >= 0, one problem per row of S; returns (n, n_params).
 
-    Split z = C x >= 0 with scaled dual u:
-        x = (X's + rho C'(z - u)) (X'X + rho C'C)^-1,   z = max(C x + u, 0),   u = u + C x - z
-    Fixed number of iterations; rho defaults to tr(X'X) / tr(C'C). NumPy float64 on the CPU, torch on CUDA."""
+    With z = C x >= 0 and scaled dual u: x = (X's + rho C'(z - u)) (X'X + rho C'C)^-1, z = max(C x + u, 0), u += C x - z.
+    """
     X, C = np.asarray(X, np.float64), np.asarray(C, np.float64)
     gram = X.T @ X
     rho = rho or float(np.trace(gram) / np.trace(C.T @ C))
@@ -127,8 +131,8 @@ def solve_qp_batch(X, C, S, iters=1000, rho=None, device="cpu"):
             ]
         )
     out = []
-    for start in range(0, len(S), 50_000):
-        signals = np.asarray(S[start : start + 50_000], np.float64)
+    for start in range(0, len(S), 500):  # blocks that fit in the processor cache
+        signals = np.asarray(S[start : start + 500], np.float64)
         projected = signals @ X
         z = np.zeros((len(signals), C.shape[0]))
         u = np.zeros((len(signals), C.shape[0]))
@@ -142,7 +146,7 @@ def solve_qp_batch(X, C, S, iters=1000, rho=None, device="cpu"):
 
 
 def _admm_torch(S, X, C, inverse, rho, iters, device):
-    """solve_qp_batch iterations for one chunk on CUDA, in place. With t = C x + u: u = min(t, 0), z - u = |t|."""
+    """In-place CUDA iterations of solve_qp_batch; with t = C x + u: u = min(t, 0) and z - u = |t|."""
     import torch
 
     to_device = lambda array: torch.as_tensor(np.asarray(array), dtype=torch.float64, device=device)
@@ -161,7 +165,7 @@ def _admm_torch(S, X, C, inverse, rho, iters, device):
 
 
 def fit_msmt(protocol, mask, jobs=1, order=8, device="cpu", use_dipy=False):
-    """Multi-shell multi-tissue CSD (>= 2 shells), dipy model, batched fit. Returns the white-matter fODF SH."""
+    """Multi-shell multi-tissue CSD with a batched solver; returns the white-matter fODF SH."""
     from dipy.reconst.mcsd import MultiShellDeconvModel, multi_shell_fiber_response, response_from_mask_msmt
 
     gtab = gtab_of(protocol)
@@ -188,13 +192,15 @@ def fit_msmt(protocol, mask, jobs=1, order=8, device="cpu", use_dipy=False):
 
 
 def _bessel_ratio(x):
-    """I1(x) / I0(x) by the continued fraction dipy's RUMBA-SD uses (rumba.mbessel_ratio with n = 1)."""
+    """I1(x) / I0(x) by the continued fraction of dipy's rumba.mbessel_ratio (n = 1)."""
     return x / ((2 + x) - (3 * x / (3 + 2 * x - (5 * x / (4 + 2 * x - (7 * x / (5 + 2 * x)))))))
 
 
 def rumba_batch(D, K, n_iter, device="cpu"):
-    """dipy's voxel-wise RUMBA-SD iterations (rumba_deconv, Rician noise) for all rows at once.
-    D: (n, n_grad) signal / b0 with first column 1; K: (n_grad, n_comp) kernel. Returns (n, n_comp) fractions."""
+    """dipy's RUMBA-SD iterations (Rician noise) for all rows at once.
+
+    D: (n, n_grad) signal / b0, first column 1; K: (n_grad, n_comp) kernel; returns (n, n_comp) fractions.
+    """
     epsilon = np.finfo(float).eps
     n_components = K.shape[1]
     variance_min, variance_max = (1 / 80) ** 2, (1 / 8) ** 2
@@ -245,7 +251,7 @@ def rumba_batch(D, K, n_iter, device="cpu"):
 
 
 def fit_rumba(protocol, mask, jobs=1, order=8, n_iter=200, device="cpu"):
-    """RUMBA-SD (Canales-Rodriguez et al. 2015) with dipy's kernel and settings; the sphere fODF is returned as SH."""
+    """RUMBA-SD (Canales-Rodriguez et al. 2015) with dipy's kernel and settings; returns SH."""
     from dipy.reconst.rumba import RumbaSDModel, generate_kernel
 
     gtab = gtab_of(protocol)
@@ -281,15 +287,13 @@ def fit_rumba(protocol, mask, jobs=1, order=8, n_iter=200, device="cpu"):
 
 
 def pad_order(coefficients, order=8):
-    """Zero-pad a lower-order SH volume to `order` so every method has the same number of channels."""
     padded = np.zeros((n_coef(order),) + coefficients.shape[1:], np.float32)
     padded[: coefficients.shape[0]] = coefficients
     return padded
 
 
 def fit_fodf(protocol, mask, method, cfg, jobs=1, device="cpu"):
-    """method: msmt_csd (single-shell CSD if the data have one shell), rumba, anything else = csd.
-    Returns (n_coef(sh_order_out), X, Y, Z), zero-padded to sh_order_out."""
+    """Fit msmt_csd (single-shell CSD if one shell), rumba or csd; SH zero-padded to sh_order_out."""
     multi_shell = len(np.unique(protocol["bvals"][protocol["bvals"] > 0])) > 1
     if method == "msmt_csd" and multi_shell:
         coefficients = fit_msmt(protocol, mask, jobs, device=device)

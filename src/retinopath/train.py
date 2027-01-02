@@ -1,4 +1,7 @@
-"""Train one network: python -m retinopath.train --variant path --seed 0 [--dev] (or under torchrun for DDP)."""
+"""Train one network and run trained networks.
+
+Run: python -m retinopath.train --variant path --seed 0 [--dev], or under torchrun for several GPUs.
+"""
 
 import argparse, atexit, copy, json, math, os, random, re, signal, socket, time
 
@@ -18,15 +21,13 @@ def run_dir(cfg, variant, seed):
     return folder
 
 
-# ---------------------------------------------------------------- data on the device
 def load_volumes(cfg, subject_ids, protocols, device):
-    """Per subject: inputs for every training protocol, reference fODF and anatomy on the device; V1-V3 surface
-    seeds stay on the CPU, where patches are drawn."""
+    """Per subject: inputs, reference fODF and anatomy on the device; seed points on the CPU."""
     volumes, patch = [], cfg.patch
     for sid in subject_ids:
         session = PL.session(sid)
         anat = PL.load_anat(cfg, session)
-        padding = [max(0, patch - int(length)) for length in anat["shape"]]  # make every axis at least one patch long
+        padding = [max(0, patch - int(length)) for length in anat["shape"]]
         pad_volume = lambda array: F.pad(
             torch.as_tensor(np.asarray(array, np.float32)), (0, padding[2], 0, padding[1], 0, padding[0])
         )
@@ -52,16 +53,17 @@ def load_volumes(cfg, subject_ids, protocols, device):
 
 
 def sample_batch(cfg, volumes, protocols, batch_size, generator, device, patch=None):
-    """B random cubic patches of `patch` voxels (default cfg.patch; random subject and protocol). 70% are centred
-    near a V1-V3 seed (within +-patch/4), the rest anywhere. Returns stacked x, y, anat, path seeds and inward normals (B, S, 3) in patch-voxel units
-    (at least 2 voxels from the border), and valid (B, S): all False when the patch holds no usable seed."""
+    """Random patches (70% near a V1-V3 seed) with path seeds (B, S, 3) in patch voxels.
+
+    valid is all False for a patch without a usable seed.
+    """
     patch, n_seeds, settings = patch or cfg.patch, cfg.model.path.seeds_per_patch, cfg.model
     inputs, targets, anatomy, seed_points, inward_normals, valid = [], [], [], [], [], []
-    for _ in range(batch_size):  # positions are drawn on the CPU; only the patches are cut on the device
+    for _ in range(batch_size):
         volume = volumes[int(torch.randint(len(volumes), (1,), generator=generator))]
         name = protocols[int(torch.randint(len(protocols), (1,), generator=generator))]
         size = torch.tensor(volume["y"].shape[1:])
-        if torch.rand(1, generator=generator) < 0.7 and len(volume["seeds"]):  # most patches sit on visual cortex
+        if torch.rand(1, generator=generator) < 0.7 and len(volume["seeds"]):
             centre = (
                 volume["seeds"][int(torch.randint(len(volume["seeds"]), (1,), generator=generator))]
                 + (torch.rand(3, generator=generator) - 0.5) * patch / 2
@@ -81,7 +83,7 @@ def sample_batch(cfg, volumes, protocols, batch_size, generator, device, patch=N
                 F.normalize(torch.randn(n_seeds, 3, generator=generator), dim=-1)
                 if settings.seed_where == "wm"
                 else volume["inward"][picked]
-            )  # wm: ablation
+            )
             seed_points.append(points[picked])
             inward_normals.append(inward)
             valid.append(torch.ones(n_seeds, dtype=torch.bool))
@@ -98,11 +100,8 @@ def net_in(cfg, inputs, anat):
     return torch.cat([inputs, anat], 1) if cfg.model.use_anat else inputs
 
 
-# ---------------------------------------------------------------- loss
 def losses(cfg, model, tracer, batch, steps, scale, amp_dev):
-    """Returns (total loss, {part: float}). Voxel MSE (inside wm > wm_mask_thr) and the non-negativity penalty are
-    divided by scale**2 and scale (std of the training fODF coefficients); the path loss (mm) is added as a
-    fraction of the path length steps * step_mm."""
+    """Total loss and its parts; voxel and non-negativity terms are scaled by the fODF coefficient SD `scale`."""
     inputs, target, anat, seeds, inward, valid = batch
     settings = cfg.model
     with torch.autocast(amp_dev, enabled=bool(settings.amp) and amp_dev == "cuda"):
@@ -126,15 +125,13 @@ def losses(cfg, model, tracer, batch, steps, scale, amp_dev):
         parts["path_mm"] = path_loss(
             tracer, pred, target, wm, seeds, inward, valid, steps, step_vox, cfg.ref_voxel, settings.path.one_step
         )
-        total = total + settings.lambda_path * parts["path_mm"] / (
-            steps * settings.path.step_mm
-        )  # error as a fraction of path length
+        total = total + settings.lambda_path * parts["path_mm"] / (steps * settings.path.step_mm)
     return total, {name: float(value.detach()) for name, value in parts.items()}
 
 
 @torch.no_grad()
 def predict(cfg, model, inputs, anat, device):
-    """Whole-crop inference. x: (C, X, Y, Z) numpy network input; anat: 7-channel numpy. Returns (45, X, Y, Z) float32."""
+    """Whole-crop inference; inputs (C, X, Y, Z), returns (45, X, Y, Z)."""
     model.eval()
     tensor = torch.as_tensor(
         np.concatenate([inputs.astype(np.float32), anat]) if cfg.model.use_anat else inputs.astype(np.float32)
@@ -149,8 +146,7 @@ def predict(cfg, model, inputs, anat, device):
 
 
 def auto_batch(cfg, model, tracer, volumes, protocols, device, scale, resumed=None, shared=None):
-    """Largest batch (8, 16, 32, 64) whose step fits in 70% of GPU memory (4 if none; 2 off CUDA). Searched once
-    with the `path` network and saved to `shared`, so every run uses the same batch; `resumed` keeps a run's own."""
+    """Largest batch of 8-64 within 70% of GPU memory (4 if none, 2 off CUDA), found once and shared by all runs."""
     if cfg.batch_size != "auto":
         return int(cfg.batch_size)
     if resumed:
@@ -164,7 +160,7 @@ def auto_batch(cfg, model, tracer, volumes, protocols, device, scale, resumed=No
     best, generator = 4, torch.Generator().manual_seed(0)
     lambda_path = cfg.model.lambda_path
     cfg.model["lambda_path"] = 1.0
-    held = peak = torch.cuda.memory_allocated(device)  # volumes and weights
+    held = peak = torch.cuda.memory_allocated(device)
     limit = 0.7 * torch.cuda.mem_get_info(device)[1]
     for size in (8, 16, 32, 64):
         if held + 2 * (peak - held) > limit:
@@ -203,13 +199,13 @@ def auto_batch(cfg, model, tracer, volumes, protocols, device, scale, resumed=No
     return best
 
 
-# ---------------------------------------------------------------- training loop
 def train(cfg, variant="path", seed=0, subjects=None):
-    """Train one (variant, seed) into outputs/models/<variant>_s<seed>/ (last.pt, best.pt, log.json); resumes from last.pt.
-    Progress = max(step / (epochs * steps_per_epoch), hours / max_train_hours); it drives the cosine learning rate
-    and the path-length curriculum, and training ends at 1. SIGINT/SIGTERM save a checkpoint and exit with 130."""
+    """Train one (variant, seed), resuming from last.pt; SIGINT or SIGTERM save and exit with 130.
+
+    Progress = max(step / total steps, hours / max_train_hours) drives the learning rate and the path length.
+    """
     reference_cfg = copy.deepcopy(cfg)
-    reference_kind = apply_variant(reference_cfg, "path")  # the network the batch size is set with
+    reference_kind = apply_variant(reference_cfg, "path")
     kind = apply_variant(cfg, variant)
     distributed = "LOCAL_RANK" in os.environ
     rank, world = (int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])) if distributed else (0, 1)
@@ -222,7 +218,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
         torch.distributed.init_process_group("nccl" if device.type == "cuda" else "gloo")
     else:
         device = get_device()
-    if not cfg.dev_mode and device.type != "cuda":  # days on the CPU instead of hours on the GPU
+    if not cfg.dev_mode and device.type != "cuda":
         raise SystemExit(
             "the full configuration trains on a CUDA GPU and torch finds none: check nvidia-smi and that "
             "the CUDA build of torch is installed (python -c 'import torch; print(torch.cuda.is_available())')"
@@ -237,32 +233,39 @@ def train(cfg, variant="path", seed=0, subjects=None):
     previous = torch.load(checkpoint, map_location="cpu", weights_only=False) if checkpoint.exists() else None
     total_steps = cfg.epochs * cfg.steps_per_epoch
     max_hours = cfg.max_train_hours
-    if previous and previous["meta"].get("steps", total_steps) != total_steps:  # every network trains equally long
+    if previous and previous["meta"].get("steps", total_steps) != total_steps:
         raise SystemExit(
             f"{folder.name} was started with {previous['meta']['steps']} training steps and config.yaml now gives "
             f"{total_steps}; delete {folder} to train it again"
         )
     if previous and previous["state"]["done"]:
-        return folder  # this run already finished
+        return folder
     if previous is None and rank == 0:
         clear_outputs(cfg, variant, seed)
     subjects = subjects or load_json(cfg.P.out / "subjects.json")
     protocols = list(cfg.train_protocols)
     train_volumes = load_volumes(cfg, subjects["train"], protocols, device)
     val_volumes = load_volumes(cfg, subjects["val"], protocols, device)
-    scale = float(
-        torch.cat([volume["y"][:, volume["anat"][0] > 0.5].flatten() for volume in train_volumes]).std()
-    )  # fODF coefficient scale
+    scale = float(torch.cat([volume["y"][:, volume["anat"][0] > 0.5].flatten() for volume in train_volumes]).std())
 
     model = build_model(cfg, kind).to(device)
-    if kind == "fodnet" and previous is None:  # per-coefficient mean and std of input and target in white and grey matter
-        sums = {key: torch.zeros(3, model.n_coefficients, dtype=torch.float64) for key in ("x", "y")}  # float64 on the CPU
+    if kind == "fodnet" and previous is None:
+        sums = {
+            key: torch.zeros(3, model.n_coefficients, dtype=torch.float64) for key in ("x", "y")
+        }  # float64 on the CPU
         for volume in train_volumes:
             tissue = (volume["anat"][0] + volume["anat"][1]) > 0.5
-            for key, values in [("x", volume["x"][name][:, tissue]) for name in protocols] + [("y", volume["y"][:, tissue])]:
+            for key, values in [("x", volume["x"][name][:, tissue]) for name in protocols] + [
+                ("y", volume["y"][:, tissue])
+            ]:
                 values = values.cpu().double()
-                sums[key] += torch.stack([torch.full_like(values[:, 0], values.shape[1]), values.sum(1), (values**2).sum(1)])
-        moments = [(total[1] / total[0], (total[2] / total[0] - (total[1] / total[0]) ** 2).clamp(min=1e-12).sqrt()) for total in (sums["x"], sums["y"])]
+                sums[key] += torch.stack(
+                    [torch.full_like(values[:, 0], values.shape[1]), values.sum(1), (values**2).sum(1)]
+                )
+        moments = [
+            (total[1] / total[0], (total[2] / total[0] - (total[1] / total[0]) ** 2).clamp(min=1e-12).sqrt())
+            for total in (sums["x"], sums["y"])
+        ]
         model.set_stats(*[value.float().to(device) for pair in moments for value in pair])
     if cfg.model.compile:
         model = torch.compile(model)
@@ -306,7 +309,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
     optimizer = torch.optim.AdamW(network.parameters(), lr=base_lr, weight_decay=cfg.model.weight_decay)
     scaler = torch.amp.GradScaler(enabled=bool(cfg.model.amp) and device.type == "cuda")
     state = dict(step=0, hours=0.0, log=[], done=False)
-    if previous:  # resume
+    if previous:
         model.load_state_dict(previous["model"])
         optimizer.load_state_dict(previous["opt"])
         scaler.load_state_dict(previous["scaler"])
@@ -357,8 +360,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
         )
 
     def save_best(row):
-        """best.pt: the weights with the lowest validation path error so far (validation subjects only), the model
-        that inference uses. Every variant is selected on the same number."""
+        """Keep the weights with the lowest validation path error in best.pt."""
         if row["val_path_mm"] >= state.get("best_val_path_mm", math.inf):
             return
         state["best_val_path_mm"], state["best_step"] = row["val_path_mm"], row["step"]
@@ -370,7 +372,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
             ),
         )
 
-    stop = {"now": False}  # Ctrl-C / kernel interrupt / kill: save first, then leave
+    stop = {"now": False}  # save first, then leave
     for signal_number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signal_number, lambda *_: stop.update(now=True))
     if rank == 0 and state["step"]:
@@ -401,7 +403,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
                 path_settings.steps_start
                 + (path_settings.steps_end - path_settings.steps_start) * min(1.0, 2 * progress)
             )
-        )  # path-length curriculum
+        )
         for group in optimizer.param_groups:
             group["lr"] = base_lr * 0.5 * (1 + math.cos(math.pi * progress))
         network.train()
@@ -456,7 +458,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
                 **{f"train_{key}": value for key, value in parts.items()},
                 **{f"val_{key}": float(np.mean([part[key] for part in val_parts])) for key in val_parts[0]},
             )
-            if device.type == "cuda":  # peak since the last row; reserved far above used = fragmentation
+            if device.type == "cuda":  # peak since the last row; reserved far above used means fragmentation
                 row["gpu_gb"], row["gpu_reserved_gb"] = (
                     round(value / 2**30, 1)
                     for value in (torch.cuda.max_memory_allocated(device), torch.cuda.memory_reserved(device))
@@ -483,8 +485,7 @@ def train(cfg, variant="path", seed=0, subjects=None):
 
 
 def take_over(lock, owner=True, wait=600):
-    """One process per run folder: a live earlier process named in `lock` ("host pid") is asked to save and stop,
-    and this call waits for it (torchrun ranks excepted). owner: write the lock."""
+    """One process per run folder: ask an earlier live one (lock file 'host pid') to save and stop."""
     host, own_pid = socket.gethostname(), os.getpid()
     if lock.exists():
         host_name, _, pid = lock.read_text().partition(" ")
@@ -492,7 +493,7 @@ def take_over(lock, owner=True, wait=600):
         alive = lambda: _alive(pid)
         try:
             rival = host_name == host and pid not in (-1, own_pid) and alive() and os.getpgid(pid) != os.getpgid(0)
-        except ProcessLookupError:  # it exited between the two checks
+        except ProcessLookupError:
             rival = False
         if rival:
             if owner:
@@ -519,8 +520,7 @@ def _alive(pid):
 
 
 def clear_outputs(cfg, variant, seed):
-    """Remove cached fODFs, tractograms and scores of an earlier network with this name, so that a retrained
-    network is never mixed with results of the old one."""
+    """Remove cached outputs of an earlier network with the same name."""
     pattern = re.compile(rf"_net_{re.escape(variant)}_s{seed}([._+]|$)")
     for path in (cfg.P.out / "cache").glob(f"*/*_net_{variant}_s{seed}*"):
         if pattern.search(path.name):
@@ -528,7 +528,7 @@ def clear_outputs(cfg, variant, seed):
 
 
 def load_trained(cfg, variant, seed, device):
-    """Returns (model, cfg adjusted to the variant)."""
+    """(model, checkpoint meta) from best.pt; adjusts cfg to the variant in place."""
     kind = apply_variant(cfg, variant)
     best = run_dir(cfg, variant, seed) / "best.pt"
     if not best.exists():
@@ -544,7 +544,7 @@ def load_trained(cfg, variant, seed, device):
 
 
 def net_fodf(cfg, session, name, method, model, device):
-    """Run a trained network on protocol `name` and cache its fODF under `method` (e.g. net_path_s0)."""
+    """Run a network on protocol `name` and cache its fODF as `method`."""
     path = PL.sdir(cfg, session, method) / f"fodf_{name}_{method}.npz"
     if path.exists():
         return
@@ -555,9 +555,7 @@ def net_fodf(cfg, session, name, method, model, device):
 
 
 def net_fodf_all(cfg, sessions, names, method, model, device, desc=None):
-    """net_fodf for every session and protocol in `names`. The network inputs are made first, one session per core;
-    then cfg.gpu_jobs sessions at a time run in threads that share the model, because reading the inputs and
-    writing the fODFs take longer than the forward pass."""
+    """net_fodf for all sessions and protocols; cfg.gpu_jobs threads share the model."""
     from concurrent.futures import ThreadPoolExecutor
     from tqdm.auto import tqdm
 
@@ -577,9 +575,10 @@ def net_fodf_all(cfg, sessions, names, method, model, device, desc=None):
 
 
 def path_errors(cfg, sessions, combos, name, device):
-    """Path error (model.path_error) of every session x (protocol, method) against the reference fODF, with the
-    tracer and path length of the training loss and one seed per V1-V3 vertex. Cached per file; writes
-    outputs/results/<name>.csv and returns the table."""
+    """model.path_error of every session x (protocol, method) against the reference fODF.
+
+    Cached per file; writes outputs/results/<name>.csv and returns the table.
+    """
     import pandas as pd
     from tqdm.auto import tqdm
 
@@ -636,7 +635,7 @@ def path_errors(cfg, sessions, combos, name, device):
 
 
 def trained_runs(cfg):
-    """[(variant, seed)] of the runs listed in config.yaml that have finished training."""
+    """(variant, seed) of the configured runs whose training has finished."""
     from .jobs import train_commands
 
     runs = []

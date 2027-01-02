@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Create the virtual environment in .venv and install everything. Safe to run again.
-#   bash scripts/setup.sh                     macOS (Apple silicon) or Linux
-#   PYTHON=python3.12 bash scripts/setup.sh   use a specific interpreter
-# Linux installs the CUDA 13 build of PyTorch (aarch64 and x86_64 wheels exist); macOS installs the default build (MPS).
+# Create .venv and install everything; safe to run again. Usage: [PYTHON=python3.12] bash scripts/setup.sh
+# Linux gets the CUDA 13 build of PyTorch, macOS the default (MPS) build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -1,4 +1,4 @@
-"""Retinotopic fidelity of streamlines against measured pRF maps, distance-matched nulls, reproducibility, voxel metrics."""
+"""Retinotopic specificity of streamlines against pRF maps, distance-matched nulls, overlap and voxel-wise metrics."""
 
 import numpy as np
 from scipy import ndimage, sparse, stats
@@ -8,12 +8,11 @@ from .recon import sh_matrix, tracking_sphere
 PAIRS = {12: "V1-V2", 23: "V2-V3", 13: "V1-V3"}
 
 
-# ---------------------------------------------------------------- retinotopic key
 def get_key(anat, cfg, fit=0, group=None):
-    """Visual-field position of every vertex. Returns x = ecc cos(ang), y = ecc sin(ang) (deg), ecc, ang (deg), and a
-    valid mask (V1-V3, finite angle, r2 >= r2_min, ecc_min <= ecc <= ecc_max, at least meridian_margin_deg of polar
-    angle away from the horizontal and vertical meridians, where the areas border each other).
-    fit: 0 = all runs, 1/2 = split halves. group: optional anat-like dict holding group-average maps (template key)."""
+    """Visual-field position (x, y, ecc, ang in deg) and validity of every vertex.
+
+    fit: 0 = all runs, 1 or 2 = split half; group: maps to use instead of the subject's own.
+    """
     source = group if group is not None else anat
     ang, ecc, r2 = source["prf_ang"][:, fit], source["prf_ecc"][:, fit], source["prf_r2"][:, fit]
     limits = cfg.prf
@@ -30,17 +29,15 @@ def get_key(anat, cfg, fit=0, group=None):
 
 
 def endpoint_error(key, lower, higher):
-    """Per-streamline error between the two ends: visual-field distance (deg), |log eccentricity ratio|, polar-angle
-    difference (deg)."""
+    """Per streamline: visual-field distance (deg), |log eccentricity ratio|, polar-angle difference (deg)."""
     field_distance = np.hypot(key["x"][lower] - key["x"][higher], key["y"][lower] - key["y"][higher])
     log_ecc_ratio = np.abs(np.log(key["ecc"][lower] / key["ecc"][higher]))
     angle_difference = np.abs((key["ang"][lower] - key["ang"][higher] + 180) % 360 - 180)
     return field_distance, log_ecc_ratio, angle_difference
 
 
-# ---------------------------------------------------------------- distance-matched null
 def build_graph(anat):
-    """Edge-length graph over the white-surface mesh (hemispheres are separate components), for surface distances."""
+    """Edge-length graph of the white-surface mesh, for surface distances."""
     faces = anat["faces"]
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     lengths = np.linalg.norm(anat["verts"][edges[:, 0]] - anat["verts"][edges[:, 1]], axis=1)
@@ -49,8 +46,7 @@ def build_graph(anat):
 
 
 class Geodesic:
-    """Surface distances between V1-V3 vertices of one session. The distances from a vertex are computed the first
-    time it is asked for and kept, so every tractogram of the session after the first reuses them."""
+    """Surface distances between V1-V3 vertices of one session, computed once per source vertex."""
 
     def __init__(self, anat):
         self.anat, self.graph, self.rows = anat, None, {}
@@ -59,7 +55,7 @@ class Geodesic:
         self.pos[self.roi] = np.arange(len(self.roi))
 
     def table(self, sources, candidates):
-        """(len(src), len(cand)) distances in mm; src and cand are V1-V3 vertex indices."""
+        """(len(sources), len(candidates)) distances in mm between V1-V3 vertices."""
         new = [int(vertex) for vertex in np.unique(sources) if int(vertex) not in self.rows]
         if new:
             if self.graph is None:
@@ -70,29 +66,25 @@ class Geodesic:
 
 
 def null_error(anat, key, lower, higher, cfg, rng, graph=None, chunk=2000):
-    """Surrogate errors: the higher-area end moves to n_null random valid vertices of its area and hemisphere with
-    |d - d_obs| <= max(null_tol * d_obs, null_tol_min_mm) from the lower end (straight-line, or surface distance
-    with a Geodesic `graph`), drawn without replacement. Returns (ree, dlog, dang), each (n, n_null); NaN rows
-    where there are fewer matches or the end is not valid."""
+    """Surrogate errors (ree, dlog, dang), each (n, n_null): the higher-area end moves within its area and hemisphere.
+
+    Surrogates match the end-to-end distance, straight-line or along the surface (`graph`); NaN if too few exist.
+    """
     from scipy.spatial.distance import cdist
 
     count, n_null = len(lower), cfg.n_null
     out = [np.full((count, n_null), np.nan, np.float32) for _ in range(3)]
-    endpoint_group = (
-        anat["hemi"][higher].astype(int) * 10 + anat["area"][higher]
-    )  # hemi * 10 + area of the higher endpoint
+    endpoint_group = anat["hemi"][higher].astype(int) * 10 + anat["area"][higher]
     for code in np.unique(endpoint_group):
         candidates = np.flatnonzero(key["valid"] & (anat["hemi"] == code // 10) & (anat["area"] == code % 10))
-        group_rows = np.flatnonzero(
-            (endpoint_group == code) & key["valid"][higher]
-        )  # the higher endpoint itself must be a valid vertex
+        group_rows = np.flatnonzero((endpoint_group == code) & key["valid"][higher])
         if len(candidates) < n_null:
             continue
         position = np.full(len(anat["verts"]), -1)
         position[candidates] = np.arange(len(candidates))
         step = (
             chunk if graph is None else max(50, int(2e8 // (8 * len(anat["verts"]))))
-        )  # geodesic table (rows x n_verts float64) about 200 MB
+        )  # about 200 MB per geodesic table (rows x n_verts float64)
         for start in range(0, len(group_rows), step):
             rows = group_rows[start : start + step]
             if graph is None:
@@ -116,7 +108,7 @@ def null_error(anat, key, lower, higher, cfg, rng, graph=None, chunk=2000):
 
 
 def rsi(observed, null):
-    """Retinotopic specificity index: 1 - median(observed) / median(null). 0 = no better than proximity."""
+    """1 - median(observed) / median(null); 0 = no better than proximity."""
     valid = np.isfinite(observed) & np.isfinite(null).all(1)
     if valid.sum() < 20:
         return np.nan
@@ -124,9 +116,10 @@ def rsi(observed, null):
 
 
 def retinotopic_scores(anat, lower, higher, pair, cfg, key=None, graph=None, seed=0):
-    """All per-subject functional scores for one tractogram (end vertices `lower`, `higher`; pair codes 12/23/13). Only streamlines
-    with both ends valid in `key` are scored. graph: None, True (made here) or a Geodesic of this session; adds the
-    geodesic-null RSI. Returns a flat dict."""
+    """Scores of one tractogram as a flat dict, from streamlines with both ends valid in `key`.
+
+    graph: None, True or a Geodesic; adds the RSI with the geodesic null.
+    """
     key = key or get_key(anat, cfg)
     rng = np.random.default_rng(seed)
     both_valid = key["valid"][lower] & key["valid"][higher]
@@ -148,7 +141,7 @@ def retinotopic_scores(anat, lower, higher, pair, cfg, key=None, graph=None, see
             out[f"rsi_{quantity}_{name}"] = rsi(observed_errors[selected], null_errors[selected])
         if null_geodesic is not None:
             out[f"rsi_ree_geodesic_{name}"] = rsi(observed[0][selected], null_geodesic[0][selected])
-        if code:  # coverage of the two areas of this pair
+        if code:
             for area, ends in ((code // 10, lower[selected]), (code % 10, higher[selected])):
                 area_valid = key["valid"] & (anat["area"] == area)
                 out[f"coverage_{name}_V{area}"] = float(len(np.unique(ends)) / max(area_valid.sum(), 1))
@@ -157,8 +150,7 @@ def retinotopic_scores(anat, lower, higher, pair, cfg, key=None, graph=None, see
 
 
 def noise_ceiling(anat, cfg):
-    """Median visual-field distance between the two split-half pRF estimates of the same vertex (deg). Each half
-    is noisier than the full fit, so this is an upper bound on what measurement noise adds to the endpoint error."""
+    """Median visual-field distance (deg) between the two split-half pRF estimates of a vertex."""
     first_half, second_half = get_key(anat, cfg, 1), get_key(anat, cfg, 2)
     valid = first_half["valid"] & second_half["valid"]
     return (
@@ -175,10 +167,7 @@ def noise_ceiling(anat, cfg):
 
 
 def binned_auc(anat, key, lower, higher, pair, cfg):
-    """Binned score: eccentricity-by-eccentricity streamline counts between two areas; AUC separating
-    'expected' entries (bins at most one apart) from 'unexpected' ones (three or more apart). Bin edges are
-    quantiles of valid V1 eccentricities (n_ecc_bins bins). NaN for pairs with fewer than 20 streamlines, and for all
-    pairs when no V1 vertex is valid."""
+    """AUC separating near from far eccentricity-bin pairs in the streamline counts between two areas."""
     n_bins = cfg.prf.n_ecc_bins
     out = {}
     v1_ecc = key["ecc"][key["valid"] & (anat["area"] == 1)]
@@ -200,9 +189,8 @@ def binned_auc(anat, key, lower, higher, pair, cfg):
     return out
 
 
-# ---------------------------------------------------------------- reproducibility (definitions follow scilpy)
 def weighted_dice(first, second):
-    """Density-weighted overlap of two bundles; each density map is first scaled to sum to 1."""
+    """Density-weighted Dice of two density maps, as in scilpy."""
     if first.sum() == 0 or second.sum() == 0:
         return np.nan
     first, second = first / first.sum(), second / second.sum()
@@ -211,8 +199,7 @@ def weighted_dice(first, second):
 
 
 def bundle_adjacency(first, second, voxel_mm):
-    """Mean distance (mm) from the voxels of one bundle that are outside the other to the other bundle, averaged
-    over both directions. 0 = identical masks."""
+    """Mean distance (mm) from the voxels of one bundle outside the other to that bundle, as in scilpy."""
     first_mask, second_mask = first > 0, second > 0
     if not first_mask.any() or not second_mask.any():
         return np.nan
@@ -229,11 +216,8 @@ def bundle_adjacency(first, second, voxel_mm):
     )
 
 
-# ---------------------------------------------------------------- voxel-wise accuracy
 def voxel_metrics(pred, ref, mask):
-    """pred, ref: (n_coef, X, Y, Z) SH on the same grid. Returns mean angular correlation coefficient (SH l > 0) and
-    median angle between main peaks (deg, on symmetric724) inside `mask`. Voxels where either fODF is empty
-    (outside its fitting mask) are left out."""
+    """Mean angular correlation (SH l > 0) and median main-peak angle (deg) of two (n_coef, X, Y, Z) fODFs in `mask`."""
     mask = mask & (np.abs(pred[1:]).sum(0) > 0) & (np.abs(ref[1:]).sum(0) > 0)
     predicted, reference = pred[1:, mask].T.astype(np.float64), ref[1:, mask].T.astype(np.float64)
     acc = (predicted * reference).sum(1) / (
@@ -248,9 +232,7 @@ def voxel_metrics(pred, ref, mask):
 
 
 def lobe_width(sh, mask, threshold):
-    """Fraction of sphere directions (symmetric724) with amplitude of at least `threshold` x the largest amplitude of
-    the voxel, averaged over `mask`: how many directions a tracker with this sampling threshold can draw from.
-    sh: (n_coef, X, Y, Z)."""
+    """Mean share of sphere directions above `threshold` x the voxel's largest amplitude; sh: (n_coef, X, Y, Z)."""
     mask = mask & (np.abs(sh[1:]).sum(0) > 0)
     amplitude = sh[:, mask].T @ sh_matrix(tracking_sphere().vertices, int((np.sqrt(8 * sh.shape[0] + 1) - 3) / 2)).T
     peak = amplitude.max(1, keepdims=True)
